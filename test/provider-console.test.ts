@@ -359,5 +359,6 @@ describe("README documents the provider configuration positioning", () => {
     expect(readme).toContain("尚未发布")
     expect(readme).not.toContain("合并发布")
     expect(readme).toContain("版本 **0.5.1**")
+    expect(readme).not.toContain("产品版本见 `package.json`（**`0.5.0`**）")
   })
 })

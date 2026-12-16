@@ -35,7 +35,7 @@ Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.5.1**）。Magpie 中*
 cd F:\code\opencode2api-instance-manager
 bun install                      # 仅 devDependencies：bun-types、typescript
 bun run typecheck                # tsc --noEmit
-bun test                         # 128 pass / 0 fail（12 个测试文件）
+bun test                         # 130 pass / 0 fail（12 个测试文件）
 bun run demo                     # 演示模式：http://127.0.0.1:14327/
 bun run start                    # 真实模式：http://127.0.0.1:14327/
 OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start # 显式启用只读探针
@@ -69,7 +69,7 @@ Magpie 更新插件时，新进程可能早于旧进程释放 `14327`。页面�
 
 ## 安装到 Magpie
 
-仓库：`https://github.com/HeatonZ/opencode2api-manager`，产品版本见 `package.json`（**`0.5.0`**）。**本版尚未发布**，未部署、未替换、未重启已安装插件，也未修改 Magpie/NAS 配置。
+仓库：`https://github.com/HeatonZ/opencode2api-manager`，产品版本见 `package.json`（**`0.5.1`**）。**本版尚未发布**，未部署、未替换、未重启已安装插件，也未修改 Magpie/NAS 配置。
 
 - `package.json`：`type: "module"`、`main`/`exports` 指向 `index.ts`；`magpie.page` 与 `magpie.options` 保留页面服务端口。
 - `page/index.html` → `_magpie/bridge.js` → `page/boot.js`；`boot.js` 读取 `window.magpie.ready` / `options.get()` / `window.magpie.service` 跳到本地服务页面。

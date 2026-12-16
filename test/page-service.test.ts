@@ -76,4 +76,37 @@ describe("plugin page service start under a transient port conflict", () => {
     await settle()
     expect(calls).toBe(4)
   })
+
+  test("later calls reuse the service started in the background instead of binding again", async () => {
+    let calls = 0
+    const starter = createPageServiceStarter<string>({ attempts: 2, delayMs: 0, backgroundAttempts: 10 })
+    const start = async () => {
+      calls++
+      if (calls < 4) throw inUse()
+      return "eventual-server"
+    }
+    expect(await starter.start(start)).toBeNull()
+    await settle()
+    expect(calls).toBe(4)
+    expect(await starter.start(start)).toBe("eventual-server")
+    expect(calls).toBe(4)
+  })
+
+  test("a call during background retry shares that retry instead of starting another", async () => {
+    let calls = 0
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const starter = createPageServiceStarter<string>({ attempts: 2, delayMs: 0, backgroundAttempts: 10 })
+    const start = async () => {
+      calls++
+      if (calls < 4) throw inUse()
+      await gate
+      return "shared-server"
+    }
+    expect(await starter.start(start)).toBeNull()
+    const during = starter.start(start)
+    release()
+    expect(await during).toBe("shared-server")
+    expect(calls).toBe(4)
+  })
 })

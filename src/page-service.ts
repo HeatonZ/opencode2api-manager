@@ -1,5 +1,5 @@
 /** Plugin page service startup that survives a short-lived port conflict on update. */
-import { isAddrInUse, startSharedService, withPortRetry, type PortRetryOptions } from "./port-retry"
+import { isAddrInUse, withPortRetry, type PortRetryOptions } from "./port-retry"
 
 export type PageServiceOptions = PortRetryOptions & {
   /** Bind attempts after the plugin has already been reported as loaded. */
@@ -17,23 +17,54 @@ export type PageServiceOptions = PortRetryOptions & {
 export function createPageServiceStarter<T>(opts: PageServiceOptions = {}) {
   const { backgroundAttempts = 1200, onBackgroundError, ...retryOpts } = opts
   const attempts = retryOpts.attempts ?? 2
-  const shared = startSharedService<T>({ ...retryOpts, attempts })
-  let backgroundActive = false
+  let settled: T | null = null
+  let initial: Promise<T | null> | null = null
+  let background: Promise<T> | null = null
 
   return {
-    async start(start: () => T | Promise<T>): Promise<T | null> {
-      try {
-        return await shared(start)
-      } catch (err) {
-        if (!isAddrInUse(err)) throw err
-        if (!backgroundActive) {
-          backgroundActive = true
-          void withPortRetry(start, { ...retryOpts, attempts: backgroundAttempts })
-            .catch((error: unknown) => onBackgroundError?.(error))
-            .finally(() => { backgroundActive = false })
-        }
-        return null
+    start(start: () => T | Promise<T>): Promise<T | null> {
+      if (settled !== null) return Promise.resolve(settled)
+      if (background) {
+        return background.then(
+          () => settled,
+          (err: unknown) => {
+            if (isAddrInUse(err)) return null
+            throw err
+          },
+        )
       }
+      if (!initial) {
+        initial = (async () => {
+          try {
+            const result = await withPortRetry(start, { ...retryOpts, attempts })
+            settled = result
+            return result
+          } catch (err) {
+            if (!isAddrInUse(err)) throw err
+            const attempt = withPortRetry(start, { ...retryOpts, attempts: backgroundAttempts })
+              .then((result: T) => {
+                settled = result
+                background = null
+                return result
+              })
+              .catch((error: unknown) => {
+                background = null
+                initial = null
+                onBackgroundError?.(error)
+                throw error
+              })
+            background = attempt
+            // The initial load no longer awaits the background retry; keep its
+            // eventual failure handled even if no later caller observes it.
+            void attempt.catch(() => {})
+            return null
+          }
+        })().catch((err: unknown) => {
+          initial = null
+          throw err
+        })
+      }
+      return initial
     },
   }
 }
