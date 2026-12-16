@@ -1,3 +1,4 @@
+import { withPortRetry } from "./src/port-retry"
 import { startServer, type RunningServer } from "./src/server"
 
 let service: Promise<RunningServer> | null = null
@@ -8,9 +9,11 @@ export async function Opencode2apiManagerPlugin(_input: unknown = {}, options: {
   const port = options.port ?? 14327
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("invalid_manager_port")
   if (!service) {
-    service = startServer({ port, demo: options.demo === true }).catch((err) => {
+    // A plugin update can call us before the old instance releases its port.
+    // Retry binding our own server; never silently reuse an unknown listener.
+    service = withPortRetry(() => startServer({ port, demo: options.demo === true })).catch((err) => {
       service = null
-      throw err // Never silently reuse an unknown listener on a busy port.
+      throw err
     })
   }
   await service
