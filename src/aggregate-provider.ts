@@ -8,12 +8,14 @@
  *   绝不使用 Magpie 登录 key，更不会把它发给任何上游。
  * - 429 / 502 / 504 / 网络错误：把该实例标记为冷却并换下一个候选重试，
  *   只在还没拿到可用响应前重试；流式响应一旦返回就不再重试。
+ * - 最终非 2xx：返回固定 JSON 错误（502/504 转 429 并带 3600 秒重试头，429 封顶
+ *   Retry-After），绝不透传上游 body 或其它 header。
  */
 import type { ProviderConfigEntry } from "./provider-config"
 import {
-  capRetryHeaders,
   isFreeModel,
   parseRetryAfterMs,
+  redactUpstreamError,
   sanitizeUpstreamHeaders,
   type FetchLike,
   type ProviderAuth,
@@ -40,6 +42,8 @@ export const MAX_COOLDOWN_MS = 3_600_000
 
 export const NO_INSTANCE_ERROR = "No enabled opencode2api instance with an API key is configured"
 export const ALL_FAILED_ERROR = "All configured opencode2api instances failed"
+/** 旧聚合回退的固定上游错误消息：上游 body/header 一律不返回。 */
+export const AGGREGATE_REQUEST_ERROR = "opencode2api upstream request failed"
 
 export type AggregateLogEvent = {
   event: string
@@ -63,7 +67,7 @@ export interface AggregateProviderContext {
 export interface AggregateProvider {
   models(
     provider: { models?: Record<string, Record<string, unknown>> } | undefined,
-    ctx?: { auth?: ProviderAuth; signal?: AbortSignal },
+    ctx?: { auth?: ProviderAuth; signal?: AbortSignal; refresh?: boolean },
   ): Promise<Record<string, ProviderModel> | undefined>
   fetch: FetchLike
   /** 清空模型缓存（配置保存后调用）。 */
@@ -140,7 +144,7 @@ async function readRequestedModel(source: Request | undefined, init: RequestInit
   return null
 }
 
-function parseCatalog(payload: unknown): ProviderModel[] | null {
+export function parseCatalog(payload: unknown, apiBaseURL = PLACEHOLDER_BASE_URL): ProviderModel[] | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null
   const data = (payload as Record<string, unknown>).data
   if (!Array.isArray(data)) return null
@@ -157,7 +161,7 @@ function parseCatalog(payload: unknown): ProviderModel[] | null {
     out.push({
       id,
       name: typeof model.name === "string" && model.name ? model.name : id,
-      api: { id, url: PLACEHOLDER_BASE_URL, npm: PROVIDER_NPM },
+      api: { id, url: apiBaseURL, npm: PROVIDER_NPM },
     })
   }
   return out
@@ -216,8 +220,8 @@ export function createAggregateProvider(ctx: AggregateProviderContext): Aggregat
     }
   }
 
-  async function resolveCatalog(signal?: AbortSignal): Promise<ModelCache> {
-    if (cache && now() - cache.at < cacheTtlMs) return cache
+  async function resolveCatalog(signal?: AbortSignal, refresh = false): Promise<ModelCache> {
+    if (!refresh && cache && now() - cache.at < cacheTtlMs) return cache
     const candidates = usable()
     if (!candidates.length) throw new Error(NO_INSTANCE_ERROR)
     const deadline = AbortSignal.timeout(discoveryTimeoutMs)
@@ -253,7 +257,7 @@ export function createAggregateProvider(ctx: AggregateProviderContext): Aggregat
 
   const models: AggregateProvider["models"] = async (provider, options = {}) => {
     if (!signedIn(options.auth)) return undefined
-    const { catalog } = await resolveCatalog(options.signal)
+    const { catalog } = await resolveCatalog(options.signal, options.refresh === true)
     const known = provider?.models ?? {}
     const out: Record<string, ProviderModel> = Object.create(null)
     for (const id of Object.keys(catalog)) {
@@ -407,12 +411,13 @@ export function createAggregateProvider(ctx: AggregateProviderContext): Aggregat
         lastSuccess.set(entry.id, now())
         cooldowns.delete(entry.id)
         log({ event: "upstream_ok", instanceId: entry.id, status: response.status, durationMs })
-      } else {
-        log({ event: "upstream_status", instanceId: entry.id, status: response.status, durationMs })
+        return response
       }
-      return capRetryHeaders(response)
+      log({ event: "upstream_status", instanceId: entry.id, status: response.status, durationMs })
+      // Upstream error bodies/headers can echo the submitted credentials.
+      return redactUpstreamError(response, AGGREGATE_REQUEST_ERROR, now())
     }
-    if (lastResponse) return capRetryHeaders(lastResponse)
+    if (lastResponse) return redactUpstreamError(lastResponse, AGGREGATE_REQUEST_ERROR, now())
     throw new Error(ALL_FAILED_ERROR)
   }
 

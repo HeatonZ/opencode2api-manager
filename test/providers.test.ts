@@ -9,6 +9,7 @@ import {
   ProviderConfigStore,
   defaultProviderConfigPath,
   defaultProviderConfigs,
+  keyHintOf,
   normalizeEndpoint,
   redactProviderConfig,
   type ProviderConfigEntry,
@@ -44,7 +45,7 @@ describe("single provider entry", () => {
     expect(hooks.provider.id).toBe(PROVIDER_ID)
   })
 
-  test("auth requires a non-empty local login key and does not send it upstream", async () => {
+  test("auth requires a signed-in local placeholder and does not send it upstream", async () => {
     const seenKeys: string[] = []
     const aggregate = createAggregateProvider({
       configs: () => [entryOf("my-1", "http://instance-one.test/v1", "sk-upstream-1")],
@@ -57,7 +58,7 @@ describe("single provider entry", () => {
     const hooks = singleProviderHooks(aggregate)
     expect(await hooks.auth.loader(async () => undefined)).toEqual({})
     expect(await hooks.auth.loader(async () => ({ type: "api", key: "  " }))).toEqual({})
-    const loaded = await hooks.auth.loader(async () => ({ type: "api", key: "local-login-key" }))
+    const loaded = await hooks.auth.loader(async () => ({ type: "api", key: "local" }))
     expect(loaded.baseURL).toBe(`${PLACEHOLDER_ORIGIN}/v1`)
     expect(typeof loaded.fetch).toBe("function")
     await (loaded.fetch as (input: string, init?: RequestInit) => Promise<Response>)("http://opencode2api.local/v1/chat/completions", {
@@ -66,6 +67,23 @@ describe("single provider entry", () => {
       body: JSON.stringify({ model: "free-a" }),
     })
     expect(seenKeys).toEqual(["Bearer sk-upstream-1"])
+  })
+
+  test("an unknown local login key is rejected instead of reaching every instance", async () => {
+    let calls = 0
+    const aggregate = createAggregateProvider({
+      configs: () => [entryOf("my-1", "http://instance-one.test/v1", "sk-upstream-1")],
+      fetchImpl: async () => {
+        calls++
+        return Response.json({ data: [{ id: "free-a" }] })
+      },
+    })
+    const hooks = singleProviderHooks(aggregate)
+    for (const key of ["local-login-key", "my-17", "my-1:"]) {
+      await expect(hooks.auth.loader(async () => ({ type: "api", key }))).rejects.toThrow("account is not recognized")
+      await expect(hooks.provider.models(undefined, { auth: { type: "api", key } })).rejects.toThrow("account is not recognized")
+    }
+    expect(calls).toBe(0)
   })
 })
 
@@ -398,6 +416,23 @@ describe("aggregate provider", () => {
     })
     await expect(aggregate.fetch("http://opencode2api.local/v1/models")).rejects.toThrow("No enabled")
     expect(redactProviderConfig(entryOf("my-1", "http://one.test/v1", "sk-secret")).keyHint).toBe("••••cret")
+  })
+
+  test("short keys are masked entirely instead of revealing the last four characters", () => {
+    expect(keyHintOf("")).toBe("")
+    expect(keyHintOf("   ")).toBe("")
+    // Length ≤ 8 would expose the whole key (or all but a character), so only the mask is returned.
+    for (const key of ["a", "sk", "sk-1234", "12345678", " sk-1234 "]) {
+      expect(keyHintOf(key)).toBe("••••")
+    }
+    // Length > 8 keeps the last four characters.
+    expect(keyHintOf("sk-123456")).toBe("••••3456")
+    expect(keyHintOf("sk-secret")).toBe("••••cret")
+    for (const key of ["a", "sk", "sk-1234", "12345678"]) {
+      const hint = redactProviderConfig(entryOf("my-1", "http://one.test/v1", key)).keyHint
+      expect(hint).toBe("••••")
+      for (const char of key.trim()) expect(hint).not.toContain(char)
+    }
   })
 })
 

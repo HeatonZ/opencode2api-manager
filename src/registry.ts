@@ -90,7 +90,7 @@ export function providerInfo() {
     independent: false,
     count: 1,
     providerId: "opencode2api",
-    note: "本插件在 Magpie 中只注册 1 个供应商 opencode2api；16 个实例的 endpoint 与各自 API key 在插件页面的「聚合供应商配置」里集中管理，按请求模型路由，不跨实例共享 key。",
+    note: "本插件在 Magpie 中只注册 1 个供应商 opencode2api；16 个实例的 endpoint 与各自 API key 在插件页面的「聚合供应商配置」里集中管理，推荐添加 16 个实例账号并分别登录/停用，账号只连接自己的实例，不跨实例共享 key。",
     providerIds: ["opencode2api"],
   }
 }

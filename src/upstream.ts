@@ -7,7 +7,12 @@ export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promis
 
 export interface ProviderAuth {
   type?: string
+  /** Magpie 登录框里的本地占位 key（例如 `local`），绝不作为上游凭据。 */
   key?: string
+  /** Magpie/OpenCode 原生账号元数据：登录 prompts 的输入，例如 `{ email: "my-1" }`。 */
+  metadata?: Record<string, unknown>
+  /** 宿主可能把 prompts 输入直接摊平到 auth 上；实例 ID 优先读这里。 */
+  email?: string
 }
 
 export interface ProviderModel {
@@ -106,7 +111,7 @@ export function capRetryHeaders(response: Response, now = Date.now()): Response 
     const value = raw.trim()
     if (NUMBER.test(value)) {
       const n = Number(value)
-      if (Number.isFinite(n) && n > cap) {
+      if (!Number.isFinite(n) || n > cap) {
         headers.set(header, String(cap))
         changed = true
       }
@@ -124,6 +129,30 @@ export function capRetryHeaders(response: Response, now = Date.now()): Response 
   return changed
     ? new Response(response.body, { status: response.status, statusText: response.statusText, headers })
     : response
+}
+
+/**
+ * 把上游错误响应替换成固定 JSON 错误：保留状态码（502/504 先按既有规则转成 429 并带 3600 秒
+ * 重试头，429 的 Retry-After 封顶 3600 秒），只有 429 保留封顶后的重试头，
+ * 绝不透传上游 body 或其它 header（上游错误常回显提交的凭据）。调用方只给固定错误消息。
+ */
+export function redactUpstreamError(response: Response, message: string, now = Date.now()): Response {
+  const capped = capRetryHeaders(response, now)
+  const headers = new Headers({ "content-type": "application/json" })
+  if (capped.status === 429) {
+    for (const header of ["retry-after", "retry-after-ms"]) {
+      const raw = capped.headers.get(header)
+      const value = raw === null ? null : raw.trim()
+      // 只复制格式合法的重试头，避免把上游任意 header 内容当成 Retry-After 透传。
+      if (value !== null && (NUMBER.test(value) || (header === "retry-after" && (HTTP_DATE.test(value) || OBS_DATE.test(value))))) {
+        headers.set(header, value)
+      }
+    }
+  }
+  try {
+    void capped.body?.cancel().catch(() => {})
+  } catch {}
+  return Response.json({ error: { message, type: "upstream_error" } }, { status: capped.status, headers })
 }
 
 const UPSTREAM_HEADER_BLOCKLIST = [

@@ -340,7 +340,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
             return apiJson(200, await manager.stateWithRecovery())
           }
           if (method === "GET" && pathname === "/api/provider-config") {
-            // 只返回脱敏视图：id/providerId/endpoint/enabled/hasKey/keyHint（后 4 位）。
+            // 只返回脱敏视图：id/providerId/endpoint/enabled/hasKey/keyHint（长 key 后 4 位，短 key 只给掩码）。
             return apiJson(200, {
               ok: true,
               providerId: "opencode2api",

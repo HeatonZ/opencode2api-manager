@@ -28,8 +28,12 @@ function loadProviderListHelpers() {
 
 describe("package manifest declares the read-only provider listing", () => {
   test("version and summary describe the unified read-only console", () => {
-    expect(pkg.version).toBe("0.5.1")
-    expect(pkg.magpie.summary.zh).toBe("Magpie 只登记一个 opencode2api 供应商，16 个实例在插件页集中配置并聚合路由，附带只读健康总览")
+    expect(pkg.version).toBe("0.6.0")
+    // Magpie's maxAccounts is a concurrency limit, not an account count: this plugin declares none.
+    expect(pkg.magpie.maxAccounts).toBeUndefined()
+    expect("maxAccounts" in pkg.magpie).toBe(false)
+    expect(JSON.stringify(pkg)).not.toContain("maxAccounts")
+    expect(pkg.magpie.summary.zh).toBe("Magpie 只登记一个 opencode2api 供应商，以 16 个可独立登录或停用的账号分别连接 16 个实例，真实凭据仅在插件页集中配置，附带只读健康总览")
     expect(pkg.magpie.page.reads).toEqual(["providers:list"])
   })
 
@@ -89,6 +93,36 @@ describe("UI DOM contains no restart or disable controls", () => {
     // providers.js must load before app.js so the parser exists when the page boots.
     expect(html.indexOf('src="providers.js"')).toBeGreaterThan(0)
     expect(html.indexOf('src="providers.js"')).toBeLessThan(html.indexOf('src="app.js"'))
+  })
+
+  test("page explains sixteen accounts and keeps real keys out of Magpie login", () => {
+    for (const fragment of [
+      "实例 ID",
+      "本地占位 key",
+      "local",
+      "不是上游",
+      "可分别登录",
+      "停用",
+      "真实 API key 只在本页配置",
+      "不会回显",
+      "auth.single: false",
+      "magpie plugin logout opencode2api",
+    ]) {
+      expect(html).toContain(fragment)
+    }
+    expect(html).toContain('id="account-guide"')
+    expect(appJs).toContain("16 个实例账号")
+    expect(appJs).toContain("只请求本账号自己的实例")
+  })
+
+  test("page migration command uses the prompt-then-placeholder-key login flow", () => {
+    // The two prompt answers (instance ID, then the local placeholder key) are fed line by line.
+    expect(html).toContain("printf &#39;my-1\\nlocal\\n&#39; | magpie plugin login opencode2api --no-open")
+    expect(html).toContain("--account")
+    expect(html).toContain("不是新建账号")
+    expect(html).not.toContain("printf &#39;my-1:local\\n&#39;")
+    expect(html).not.toContain("--account my-1")
+    expect(html).not.toContain("maxAccounts")
   })
 
   test("static references stay relative for Magpie's plugin prefix", () => {
@@ -333,7 +367,7 @@ describe("real provider console rendering regressions", () => {
 
 describe("README documents the provider configuration positioning", () => {
   test("version, bridge read and the no-forwarding boundary are stated", () => {
-    expect(readme).toContain("0.5.1")
+    expect(readme).toContain("0.6.0")
     expect(readme).toContain("更新切换时的端口重试")
     expect(readme).toContain("15 秒")
     expect(readme).toContain("providers:list")
@@ -358,7 +392,47 @@ describe("README documents the provider configuration positioning", () => {
     expect(readme).toContain("不转发")
     expect(readme).toContain("尚未发布")
     expect(readme).not.toContain("合并发布")
-    expect(readme).toContain("版本 **0.5.1**")
-    expect(readme).not.toContain("产品版本见 `package.json`（**`0.5.0`**）")
+    expect(readme).toContain("版本 **0.6.0**")
+    expect(readme).not.toContain("产品版本见 `package.json`（**`0.5.1`**）")
+  })
+
+  test("README documents account identity metadata, migration and the undeployed boundary", () => {
+    for (const fragment of [
+      "16 个账号",
+      "auth.metadata.email",
+      "实例 ID（如 my-1）",
+      "本地占位 key",
+      "magpie plugin logout opencode2api",
+      "printf 'my-1\\nlocal\\n' | magpie plugin login opencode2api --no-open",
+      "printf 'mir-8\\nlocal\\n' | magpie plugin login opencode2api --no-open",
+      "--account <账号名>",
+      "不是新建账号",
+      "auth.single: false",
+      "不是账号数量",
+      "my-1:local",
+      "不是上游 API key",
+      "真实 API key",
+      "旧占位",
+      "兼容",
+      "分别登录",
+      "未部署",
+      "未做真实宿主验收",
+      "164 pass / 0 fail",
+    ]) expect(readme).toContain(fragment)
+    expect(readme).not.toMatch(/已经部署|已部署到/)
+    // The old broken migration command and the removed account-count setting must be gone.
+    expect(readme).not.toContain("printf 'my-1:local\\n' | magpie plugin login opencode2api --account my-1")
+    expect(readme).not.toContain("`auth.maxAccounts: 16`")
+    expect(readme).not.toContain("`magpie.maxAccounts: 16`")
+  })
+
+  test("README documents redaction of the legacy aggregate fallback and short key hints", () => {
+    for (const fragment of [
+      "固定 JSON 错误",
+      "upstream_error",
+      "绝不透传上游 body 或其他 header",
+      "长度 ≤ 8 时只给掩码",
+      "只有本地占位 key 精确等于 `local`",
+    ]) expect(readme).toContain(fragment)
   })
 })
