@@ -232,7 +232,7 @@
         el("div", { class: "provider-title" },
           el("strong", { text: title }),
           el("span", { class: "instance-id", text: providerId }),
-          el("span", { class: "endpoint", text: inst ? inst.endpoint : (providerId === "opencode2api" ? "本地聚合入口（路由到 16 个实例）" : "历史实例地址未知") }),
+          el("span", { class: "endpoint", text: inst ? inst.endpoint : (providerId === "opencode2api" ? "单供应商 · 16 个实例账号（在 Magpie 管理）" : "历史实例地址未知") }),
         ),
       ),
       el("div", { class: "provider-badges" },
@@ -269,7 +269,7 @@
       const extra = connections.filter((row) => !ids.includes(row.id)).length
       if (extra > 0) notes.push(`另有 ${extra} 个 provider 不在登记清单内，本页不归并。`)
     }
-    notes.push("Magpie 中只登记一个 opencode2api 供应商；16 个实例的地址与 key 在「聚合供应商配置」中维护，由插件按模型路由，各实例只用自己的 key。")
+    notes.push("Magpie 中只登记一个 opencode2api 供应商，添加 16 个实例账号并分别登录/停用；账号 key 填实例ID:本地标识，只请求本账号自己的实例。真实地址与 key 在「聚合供应商配置」中维护；这里的 providers:list 是供应商级摘要，不代表账号数量。")
     note.textContent = notes.join(" ")
 
     if (!ids.length) {

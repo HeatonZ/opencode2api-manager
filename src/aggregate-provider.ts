@@ -63,7 +63,7 @@ export interface AggregateProviderContext {
 export interface AggregateProvider {
   models(
     provider: { models?: Record<string, Record<string, unknown>> } | undefined,
-    ctx?: { auth?: ProviderAuth; signal?: AbortSignal },
+    ctx?: { auth?: ProviderAuth; signal?: AbortSignal; refresh?: boolean },
   ): Promise<Record<string, ProviderModel> | undefined>
   fetch: FetchLike
   /** 清空模型缓存（配置保存后调用）。 */
@@ -140,7 +140,7 @@ async function readRequestedModel(source: Request | undefined, init: RequestInit
   return null
 }
 
-function parseCatalog(payload: unknown): ProviderModel[] | null {
+export function parseCatalog(payload: unknown, apiBaseURL = PLACEHOLDER_BASE_URL): ProviderModel[] | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null
   const data = (payload as Record<string, unknown>).data
   if (!Array.isArray(data)) return null
@@ -157,7 +157,7 @@ function parseCatalog(payload: unknown): ProviderModel[] | null {
     out.push({
       id,
       name: typeof model.name === "string" && model.name ? model.name : id,
-      api: { id, url: PLACEHOLDER_BASE_URL, npm: PROVIDER_NPM },
+      api: { id, url: apiBaseURL, npm: PROVIDER_NPM },
     })
   }
   return out
@@ -216,8 +216,8 @@ export function createAggregateProvider(ctx: AggregateProviderContext): Aggregat
     }
   }
 
-  async function resolveCatalog(signal?: AbortSignal): Promise<ModelCache> {
-    if (cache && now() - cache.at < cacheTtlMs) return cache
+  async function resolveCatalog(signal?: AbortSignal, refresh = false): Promise<ModelCache> {
+    if (!refresh && cache && now() - cache.at < cacheTtlMs) return cache
     const candidates = usable()
     if (!candidates.length) throw new Error(NO_INSTANCE_ERROR)
     const deadline = AbortSignal.timeout(discoveryTimeoutMs)
@@ -253,7 +253,7 @@ export function createAggregateProvider(ctx: AggregateProviderContext): Aggregat
 
   const models: AggregateProvider["models"] = async (provider, options = {}) => {
     if (!signedIn(options.auth)) return undefined
-    const { catalog } = await resolveCatalog(options.signal)
+    const { catalog } = await resolveCatalog(options.signal, options.refresh === true)
     const known = provider?.models ?? {}
     const out: Record<string, ProviderModel> = Object.create(null)
     for (const id of Object.keys(catalog)) {

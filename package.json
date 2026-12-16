@@ -1,8 +1,8 @@
 {
   "name": "opencode2api-manager",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "private": true,
-  "description": "Magpie plugin: one aggregated opencode2api provider backed by 16 centrally configured instances, plus a read-only health overview.",
+  "description": "Magpie plugin: one opencode2api provider with 16 instance accounts and centrally configured credentials, plus a read-only health overview.",
   "type": "module",
   "main": "./index.ts",
   "exports": {
@@ -32,10 +32,11 @@
     "typescript": "^5.8.3"
   },
   "magpie": {
+    "maxAccounts": 16,
     "name": "opencode2api 管理",
     "summary": {
-      "en": "One opencode2api provider in Magpie with 16 instances configured together in the plugin page, plus a read-only health overview.",
-      "zh": "Magpie 只登记一个 opencode2api 供应商，16 个实例在插件页集中配置并聚合路由，附带只读健康总览"
+      "en": "One opencode2api provider with 16 independently signed-in or disabled instance accounts; real credentials stay in the plugin page.",
+      "zh": "Magpie 只登记一个 opencode2api 供应商，以 16 个可独立登录或停用的账号分别连接 16 个实例，真实凭据仅在插件页集中配置，附带只读健康总览"
     },
     "page": {
       "title": "opencode2api 供应商连接",
