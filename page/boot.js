@@ -50,7 +50,7 @@
   } catch {}
 
   setBar(85)
-  say(lang === "zh" ? "管理页面已就绪，正在进入…" : "Manager ready, opening…")
+  say(lang === "zh" ? "供应商连接面板已就绪，正在进入…" : "Provider console ready, opening…")
   if (go) go.setAttribute("content", `0;url=${target}`)
   setTimeout(() => {
     try { location.replace(target) } catch {}

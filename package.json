@@ -1,8 +1,8 @@
 {
   "name": "opencode2api-manager",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Magpie local page plugin: inspect 16 opencode2api instances, safe recovery policy and audit; never takes over providers.",
+  "description": "Magpie local page plugin: unified read-only view of 16 opencode2api provider connections and historical instance health; never takes over providers or performs remote control.",
   "type": "module",
   "main": "./index.ts",
   "exports": {
@@ -24,14 +24,15 @@
   "magpie": {
     "name": "opencode2api 管理",
     "summary": {
-      "en": "Local page for 16 opencode2api instance inspection, safe recovery policy, audit and read-only recovery sidecar status. Does not take over provider IDs.",
-      "zh": "16 个 opencode2api 实例巡检、安全恢复策略、审计与 recovery sidecar 只读状态；不接管供应商 ID，不改原插件。"
+      "en": "Unified read-only view of 16 opencode2api provider connections and instance health; does not take over providers and performs no remote control.",
+      "zh": "统一查看 16 个 opencode2api 供应商连接与健康状态；不接管 provider、不执行远端控制"
     },
     "page": {
-      "title": "opencode2api 管理",
-      "titles": {"en": "opencode2api Manager", "zh": "opencode2api 管理"},
+      "title": "opencode2api 供应商连接",
+      "titles": {"en": "opencode2api Provider Connections", "zh": "opencode2api 供应商连接"},
       "file": "page/index.html",
       "icon": "page/icon.svg",
+      "reads": ["providers:list"],
       "service": {"port": 14327, "option": "port"},
       "keepAlive": true
     },
