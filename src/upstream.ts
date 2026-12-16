@@ -29,8 +29,8 @@ const MONTHS: Record<string, number> = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4,
 
 /** 冷却/重试头的绝对上限：1 小时。 */
 export const MAX_RETRY_AFTER_MS = 3_600_000
-/** 上游未给出可用重试时间时明确写给 Magpie 的默认值：5 分钟。 */
-export const DEFAULT_RETRY_AFTER_MS = 300_000
+/** 上游未给出可用重试时间时明确写给 Magpie 的默认值：10 分钟。 */
+export const DEFAULT_RETRY_AFTER_MS = 600_000
 
 function validObsoleteDate(value: string, timestamp: number): boolean {
   if (!Number.isFinite(timestamp)) return false
@@ -156,7 +156,7 @@ export function capRetryHeaders(response: Response, now = Date.now()): Response 
 
 /**
  * 把上游错误响应替换成固定 JSON 错误：保留状态码（502/504 先转成 429），429 只保留可解析且封顶
- * 3600 秒的重试头；上游没给或值无效时明确写 300 秒 / 300000 毫秒，不依赖 Magpie 默认值。
+ * 3600 秒的重试头；上游没给或值无效时明确写 600 秒 / 600000 毫秒，不依赖 Magpie 默认值。
  * 绝不透传上游 body 或其它 header（上游错误常回显提交的凭据）。调用方只给固定错误消息。
  */
 export function redactUpstreamError(response: Response, message: string, now = Date.now()): Response {

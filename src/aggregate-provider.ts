@@ -9,7 +9,7 @@
  * - 429 / 502 / 504 / 网络错误：把该实例标记为冷却并换下一个候选重试，
  *   只在还没拿到可用响应前重试；流式响应一旦返回就不再重试。
  * - 最终非 2xx：返回固定 JSON 错误（502/504 转 429；合法 Retry-After 封顶 3600 秒，
- *   缺失/无效统一写 300 秒 / 300000 毫秒），绝不透传上游 body 或其它 header。
+ *   缺失/无效统一写 600 秒 / 600000 毫秒），绝不透传上游 body 或其它 header。
  */
 import type { ProviderConfigEntry } from "./provider-config"
 import {

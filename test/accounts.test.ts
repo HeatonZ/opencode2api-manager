@@ -226,7 +226,7 @@ describe("sixteen account hooks", () => {
     expect(seen.length).toBe(1)
   })
 
-  test("single fetch treats an overflowing numeric Retry-After as invalid and emits the five-minute fallback", async () => {
+  test("single fetch treats an overflowing numeric Retry-After as invalid and emits the ten-minute fallback", async () => {
     const { hooks } = setup(async () => new Response("limited", {
       status: 429,
       headers: { "retry-after": "9".repeat(400) },
@@ -234,8 +234,8 @@ describe("sixteen account hooks", () => {
     const loaded = await load(hooks, account("my-1"))
     const response = await loaded.fetch(`${loaded.baseURL}/chat/completions`)
     expect(response.status).toBe(429)
-    expect(response.headers.get("retry-after")).toBe("300")
-    expect(response.headers.get("retry-after-ms")).toBe("300000")
+    expect(response.headers.get("retry-after")).toBe("600")
+    expect(response.headers.get("retry-after-ms")).toBe("600000")
   })
 
   test.each([429, 502, 504])("single fetch caps %s without cross-instance retries or cooldown switching", async (status) => {

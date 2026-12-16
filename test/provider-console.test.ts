@@ -28,7 +28,7 @@ function loadProviderListHelpers() {
 
 describe("package manifest declares the read-only provider listing", () => {
   test("version and summary describe the unified read-only console", () => {
-    expect(pkg.version).toBe("0.6.1")
+    expect(pkg.version).toBe("0.6.2")
     // Magpie's maxAccounts is a concurrency limit, not an account count: this plugin declares none.
     expect(pkg.magpie.maxAccounts).toBeUndefined()
     expect("maxAccounts" in pkg.magpie).toBe(false)
@@ -105,9 +105,9 @@ describe("UI DOM contains no restart or disable controls", () => {
       "停用",
       "真实 API key 只在本页配置",
       "不会回显",
-      "retry-after: 300",
-      "retry-after-ms: 300000",
-      "5 分钟",
+      "retry-after: 600",
+      "retry-after-ms: 600000",
+      "10 分钟",
       "不依赖 Magpie 默认值",
       "auth.single: false",
       "magpie plugin logout opencode2api",
@@ -371,7 +371,7 @@ describe("real provider console rendering regressions", () => {
 
 describe("README documents the provider configuration positioning", () => {
   test("version, bridge read and the no-forwarding boundary are stated", () => {
-    expect(readme).toContain("0.6.1")
+    expect(readme).toContain("0.6.2")
     expect(readme).toContain("更新切换时的端口重试")
     expect(readme).toContain("15 秒")
     expect(readme).toContain("providers:list")
@@ -396,7 +396,7 @@ describe("README documents the provider configuration positioning", () => {
     expect(readme).toContain("不转发")
     expect(readme).toContain("尚未发布")
     expect(readme).not.toContain("合并发布")
-    expect(readme).toContain("版本 **0.6.1**")
+    expect(readme).toContain("版本 **0.6.2**")
     expect(readme).not.toContain("产品版本见 `package.json`（**`0.5.1`**）")
   })
 
@@ -421,7 +421,7 @@ describe("README documents the provider configuration positioning", () => {
       "分别登录",
       "未部署",
       "未做真实宿主验收",
-      "179 pass / 0 fail",
+      "184 pass / 0 fail",
     ]) expect(readme).toContain(fragment)
     expect(readme).not.toMatch(/已经部署|已部署到/)
     // The old broken migration command and the removed account-count setting must be gone.
@@ -434,9 +434,9 @@ describe("README documents the provider configuration positioning", () => {
     for (const fragment of [
       "固定 JSON 错误",
       "upstream_error",
-      "retry-after: 300",
-      "retry-after-ms: 300000",
-      "5 分钟",
+      "retry-after: 600",
+      "retry-after-ms: 600000",
+      "10 分钟",
       "不依赖 Magpie 默认值",
       "绝不透传上游 body 或其他 header",
       "长度 ≤ 8 时只给掩码",
