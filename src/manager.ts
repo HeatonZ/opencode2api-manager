@@ -141,7 +141,9 @@ export class Manager {
       demo,
       banner: demo
         ? "演示模式：以下状态、检查与重启结果均为模拟数据，不代表任何真实实例健康，也未执行远端命令。"
-        : "真实模式：默认未连接、未检查；远端控制驱动未启用，不会自动重启或修改任何服务。",
+        : this.probe.connected
+          ? "真实模式：只读健康探针已启用（仅白名单实例）；远端控制驱动未启用，不会自动重启或修改任何服务。"
+          : "真实模式：默认未连接、未检查；远端控制驱动未启用，不会自动重启或修改任何服务。",
       connected: this.probe.connected,
       connectionNote: demo
         ? "演示探针：不访问网络，不读取真实实例。"
@@ -188,7 +190,7 @@ export class Manager {
           state: this.snapshotView(),
         }
       }
-      const outcome = await this.probe.probe(id, reg.probeUrl)
+      const outcome = await this.probe.probe(id, reg.healthUrl)
       if (outcome.status === "unchecked") {
         const err = outcome.error || "not_connected"
         const changed = state.lastHealth !== "unchecked" || state.lastError !== err || state.lastCheckSource !== (outcome.source ?? null)

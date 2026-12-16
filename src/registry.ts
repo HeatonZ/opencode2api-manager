@@ -8,6 +8,7 @@ export interface HistoricalInstance {
   hostLabel: string
   endpoint: string
   probeUrl: string
+  healthUrl: string
   historical: true
   controlRegistered: false
   platform: "unknown" | "windows"
@@ -68,6 +69,7 @@ export const REGISTRY: HistoricalInstance[] = ORDER.map(({ id, label }) => {
     hostLabel: HOST_LABELS[hostGroup],
     endpoint,
     probeUrl: `${endpoint.replace(/\/+$/, "")}/models`,
+    healthUrl: `${endpoint.slice(0, -3)}/healthz`,
     historical: true,
     controlRegistered: false,
     platform: isMir ? "windows" : "unknown",
