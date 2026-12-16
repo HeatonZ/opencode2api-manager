@@ -24,16 +24,225 @@ afterAll(async () => {
 const api = (pathname: string, init: RequestInit = {}) => fetch(`${origin}${pathname}`, init)
 
 describe("local HTTP security", () => {
-  test("HTML is same-origin only and injects the session token", async () => {
+  test("HTML injects the session token and loads inside Magpie's sandboxed frame", async () => {
     const res = await api("/")
     expect(res.status).toBe(200)
     expect(res.headers.get("access-control-allow-origin")).toBeNull()
-    expect(res.headers.get("content-security-policy")).toContain("default-src 'self'")
+    const csp = res.headers.get("content-security-policy") || ""
+    expect(csp).toContain("default-src 'self'")
+    expect(csp).not.toContain("*")
+    expect(csp).not.toContain("wails://localhost")
+    const frameAncestors = csp.split(";").map((directive) => directive.trim()).find((directive) => directive.startsWith("frame-ancestors "))
+    expect(frameAncestors).toBe("frame-ancestors 'self' http://wails.localhost")
     const html = await res.text()
     expect(html).toContain("opencode2api")
     expect(html).toContain(token)
+    // 沙箱 iframe（不透明源）里的页面导航与静态资源本身就是 cross-site
     const cross = await api("/", { headers: { "Sec-Fetch-Site": "cross-site" } })
-    expect(cross.status).toBe(403)
+    expect(cross.status).toBe(200)
+    expect(cross.headers.get("access-control-allow-origin")).toBeNull()
+    const nullHtml = await api("/", { headers: { Origin: "null", "Sec-Fetch-Site": "cross-site" } })
+    expect(nullHtml.status).toBe(200)
+    expect(nullHtml.headers.get("access-control-allow-origin")).toBeNull()
+    const sameOriginHtml = await api("/", { headers: { Origin: origin } })
+    expect(sameOriginHtml.status).toBe(200)
+    expect(sameOriginHtml.headers.get("access-control-allow-origin")).toBeNull()
+    for (const asset of ["/app.js", "/styles.css", "/icon.svg"]) {
+      const r = await api(asset, { headers: { "Sec-Fetch-Site": "cross-site" } })
+      expect(r.status).toBe(200)
+      expect(r.headers.get("access-control-allow-origin")).toBeNull()
+      const nullR = await api(asset, { headers: { Origin: "null", "Sec-Fetch-Site": "cross-site" } })
+      expect(nullR.status).toBe(200)
+      expect(nullR.headers.get("access-control-allow-origin")).toBeNull()
+    }
+    // 页面与静态资源不走 CORS 预检
+    expect((await api("/", { method: "OPTIONS" })).status).toBe(403)
+    expect((await api("/styles.css", { method: "OPTIONS", headers: { Origin: "null" } })).status).toBe(403)
+  })
+
+  test("UI subresources and API calls stay relative for sandboxed or prefixed page paths", async () => {
+    const html = await (await api("/")).text()
+    expect(html).toContain('href="styles.css"')
+    expect(html).toContain('src="icon.svg"')
+    expect(html).toContain('src="app.js"')
+    for (const asset of ["app.js", "styles.css", "icon.svg"]) {
+      expect(html).not.toContain(`"/${asset}"`)
+    }
+    const js = await (await api("/app.js")).text()
+    const calls = [...js.matchAll(/\bapi\("([^"]+)"/g)].map((match) => match[1])
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls.every((call) => call.startsWith("api/"))).toBe(true)
+    expect(new Set(calls)).toEqual(new Set([
+      "api/state",
+      "api/check",
+      "api/restart",
+      "api/settings/global-auto",
+      "api/settings/instance-auto",
+      "api/settings/instance-disabled",
+    ]))
+    for (const call of calls) {
+      expect(new URL(call, `${origin}/index.html`).pathname.startsWith("/api/")).toBe(true)
+    }
+  })
+
+  test("sandboxed Magpie page: null-origin preflight and token-gated API get CORS for null only", async () => {
+    const preflight = await api("/api/state", {
+      method: "OPTIONS",
+      headers: {
+        Origin: "null",
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "x-manager-token",
+        "Sec-Fetch-Site": "cross-site",
+      },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("null")
+    expect(preflight.headers.get("access-control-allow-headers")).toContain("X-Manager-Token")
+    expect(preflight.headers.get("access-control-allow-methods")).toContain("GET")
+    expect(preflight.headers.get("vary")).toBe("Origin")
+
+    const postPreflight = await api("/api/check", {
+      method: "OPTIONS",
+      headers: { Origin: "null", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type,x-manager-token" },
+    })
+    expect(postPreflight.status).toBe(204)
+    expect(postPreflight.headers.get("access-control-allow-methods")).toContain("POST")
+    expect(postPreflight.headers.get("access-control-allow-headers")).toContain("Content-Type")
+
+    // 其它 Origin 仍然不能预检
+    expect((await api("/api/state", { method: "OPTIONS", headers: { Origin: "http://evil.example" } })).status).toBe(403)
+
+    // null Origin 的 API 请求仍然必须有令牌
+    const noToken = await api("/api/state", { headers: { Origin: "null", "Sec-Fetch-Site": "cross-site" } })
+    expect(noToken.status).toBe(401)
+    const badToken = await api("/api/state", { headers: { Origin: "null", "X-Manager-Token": "wrong" } })
+    expect(badToken.status).toBe(401)
+    expect(badToken.headers.get("access-control-allow-origin")).toBe("null")
+
+    const ok = await api("/api/state", { headers: { Origin: "null", "X-Manager-Token": token, "Sec-Fetch-Site": "cross-site" } })
+    expect(ok.status).toBe(200)
+    expect(ok.headers.get("access-control-allow-origin")).toBe("null")
+    expect(ok.headers.get("vary")).toBe("Origin")
+    expect((await ok.json() as any).instances).toHaveLength(16)
+
+    // 非 null 的同源请求不发 ACAO
+    const same = await api("/api/state", { headers: { "X-Manager-Token": token, Origin: origin } })
+    expect(same.status).toBe(200)
+    expect(same.headers.get("access-control-allow-origin")).toBeNull()
+  })
+
+  test("same-origin preflight does not emit cross-origin grants", async () => {
+    const res = await api("/api/state", {
+      method: "OPTIONS",
+      headers: { Origin: origin, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "x-manager-token" },
+    })
+    expect(res.status).toBe(204)
+    expect(res.headers.get("access-control-allow-origin")).toBeNull()
+  })
+
+  test("null preflight validates method and requested headers without granting credentials", async () => {
+    for (const headers of [
+      { "Access-Control-Request-Method": "DELETE", "Access-Control-Request-Headers": "x-manager-token" },
+      { "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization" },
+      { "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "x-manager-token, x-untrusted" },
+      { "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "x-manager-token," },
+      { "Access-Control-Request-Method": "", "Access-Control-Request-Headers": "x-manager-token" },
+    ]) {
+      const res = await api("/api/state", { method: "OPTIONS", headers: { Origin: "null", ...headers } })
+      expect(res.status).toBe(403)
+      expect(res.headers.get("access-control-allow-origin")).toBe("null")
+      expect(res.headers.get("access-control-allow-methods")).toBeNull()
+    }
+    const res = await api("/api/check", {
+      method: "OPTIONS",
+      headers: { Origin: "null", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "X-Manager-Token, Content-Type" },
+    })
+    expect(res.status).toBe(204)
+    expect(res.headers.get("access-control-allow-credentials")).toBeNull()
+    expect(res.headers.get("vary")).toContain("Origin")
+  })
+
+  test("POST accepts the JSON media type, not substrings or suffixed types", async () => {
+    for (const contentType of [
+      "text/plain; application/json",
+      "application/jsonp",
+      "application/json-malicious",
+      "application/json+evil",
+      "application/problem+json",
+      "application/json, text/plain",
+      "text/application/json",
+    ]) {
+      const res = await api("/api/settings/global-auto", {
+        method: "POST",
+        headers: { Origin: "null", "X-Manager-Token": token, "Content-Type": contentType },
+        body: JSON.stringify({ enabled: false }),
+      })
+      expect(res.status).toBe(415)
+      expect(res.headers.get("access-control-allow-origin")).toBe("null")
+    }
+    const res = await api("/api/settings/global-auto", {
+      method: "POST",
+      headers: { Origin: "null", "X-Manager-Token": token, "Content-Type": "Application/JSON; charset=utf-8" },
+      body: JSON.stringify({ enabled: false }),
+    })
+    expect(res.status).toBe(200)
+  })
+
+  test("null-origin JSON parse and manager exceptions preserve API CORS", async () => {
+    const headers = { Origin: "null", "X-Manager-Token": token, "Content-Type": "application/json" }
+    for (const [pathname, body, status, code] of [
+      ["/api/check", "{bad", 400, "invalid_json"],
+      ["/api/check", "[]", 400, "invalid_json"],
+      ["/api/check", JSON.stringify({ id: "missing" }), 400, "unknown_instance"],
+      ["/api/restart", JSON.stringify({ id: "my-1", confirm: "my-1" }), 409, "driver_unavailable"],
+    ] as const) {
+      const res = await api(pathname, { method: "POST", headers, body })
+      expect(res.status).toBe(status)
+      expect((await res.json() as any).error.code).toBe(code)
+      expect(res.headers.get("access-control-allow-origin")).toBe("null")
+      expect(res.headers.get("vary")).toBe("Origin")
+    }
+  })
+
+  test("null-origin unexpected exceptions preserve CORS without exposing internals", async () => {
+    const original = app.manager.stateWithRecovery
+    app.manager.stateWithRecovery = async () => { throw new Error("private-internal-detail") }
+    try {
+      const res = await api("/api/state", { headers: { Origin: "null", "X-Manager-Token": token } })
+      expect(res.status).toBe(500)
+      expect(res.headers.get("access-control-allow-origin")).toBe("null")
+      expect(res.headers.get("vary")).toBe("Origin")
+      const body = await res.text()
+      expect(body).not.toContain("private-internal-detail")
+      expect(JSON.parse(body).error.code).toBe("internal_error")
+    } finally {
+      app.manager.stateWithRecovery = original
+    }
+  })
+
+  test("API errors carry null-only CORS while static failures do not", async () => {
+    for (const [pathname, method, status] of [
+      ["/api/state", "GET", 401],
+      ["/api/state", "DELETE", 405],
+      ["/api/missing", "GET", 404],
+      ["/api", "GET", 404],
+    ] as const) {
+      const res = await api(pathname, { method, headers: { Origin: "null", ...(status === 401 ? {} : { "X-Manager-Token": token }) } })
+      expect(res.status).toBe(status)
+      expect(res.headers.get("access-control-allow-origin")).toBe("null")
+      expect(res.headers.get("access-control-allow-credentials")).toBeNull()
+    }
+    for (const pathname of ["/missing", "/styles.css"]) {
+      const res = await api(pathname, { method: "OPTIONS", headers: { Origin: "null" } })
+      expect(res.status).toBe(403)
+      expect(res.headers.get("access-control-allow-origin")).toBeNull()
+    }
+    const evil = await api("/api/state", { headers: { Origin: "https://evil.example", "X-Manager-Token": token } })
+    expect(evil.status).toBe(403)
+    expect(evil.headers.get("access-control-allow-origin")).toBeNull()
+    const host = await api("/api/state", { headers: { Host: "evil.example", Origin: "null", "X-Manager-Token": token } })
+    expect(host.status).toBe(403)
+    expect(host.headers.get("access-control-allow-origin")).toBeNull()
   })
 
   test("state API requires token and defaults to unconnected/unchecked", async () => {
@@ -56,7 +265,13 @@ describe("local HTTP security", () => {
     const base = { method: "POST", headers: { "Content-Type": "application/json", "X-Manager-Token": token }, body }
     expect((await api("/api/settings/global-auto", base)).status).toBe(403)
     expect((await api("/api/settings/global-auto", { ...base, headers: { ...base.headers, Origin: "http://evil.example" } })).status).toBe(403)
-    expect((await api("/api/settings/global-auto", { ...base, headers: { ...base.headers, Origin: "null" } })).status).toBe(403)
+    // 沙箱页面（Origin: null）的 POST：有令牌 + JSON 才放行，缺令牌仍 401
+    expect((await api("/api/settings/global-auto", { ...base, headers: { ...base.headers, Origin: "null", "X-Manager-Token": "wrong" } })).status).toBe(401)
+    expect((await api("/api/settings/global-auto", { ...base, headers: { ...base.headers, Origin: "null", "Content-Type": "text/plain" } })).status).toBe(415)
+    const sandboxed = await api("/api/settings/global-auto", { ...base, headers: { ...base.headers, Origin: "null" } })
+    expect(sandboxed.status).toBe(200)
+    expect(sandboxed.headers.get("access-control-allow-origin")).toBe("null")
+    expect((await sandboxed.json() as any).state.globalAutoRestart).toBe(true)
     expect((await api("/api/settings/global-auto", { ...base, headers: { ...base.headers, Origin: origin, "X-Manager-Token": "wrong" } })).status).toBe(401)
     expect((await api("/api/settings/global-auto", { ...base, headers: { ...base.headers, Origin: origin, "Content-Type": "text/plain" } })).status).toBe(415)
     expect((await api("/api/settings/global-auto", { ...base, headers: { ...base.headers, Origin: origin }, body: "{bad" })).status).toBe(400)
@@ -98,6 +313,7 @@ describe("local HTTP security", () => {
       body,
     })
     expect(sameLocalhost.status).toBe(200)
+    expect(sameLocalhost.headers.get("access-control-allow-origin")).toBeNull()
   })
 
   test("real mode check never fabricates health and manual restart is refused without a driver", async () => {
