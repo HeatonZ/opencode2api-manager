@@ -1,6 +1,6 @@
 # opencode2api 供应商连接（Magpie 本地页面插件）
 
-Bun + TypeScript 的 **Magpie 本地页面插件**（当前版本 **0.3.1**）：统一查看 **16 个 opencode2api 供应商连接**与历史实例健康状态。页面只读，**不接管 provider、不改 key、不转发请求、不执行远端控制**。
+Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.4.0**）：在 Magpie 中提供 **16 个可分别配置的 opencode2api 供应商连接**（原生 API key 登录、模型发现、免费模型过滤与 429/502/504 冷却处理），并附带只读的实例健康总览页面。**不转发跨实例请求、不共享 key、不执行远端控制**。
 
 ## 这版是什么 / 不是什么
 
@@ -48,7 +48,7 @@ Bun + TypeScript 的 **Magpie 本地页面插件**（当前版本 **0.3.1**）�
 cd F:\code\opencode2api-instance-manager
 bun install                      # 仅 devDependencies：bun-types、typescript
 bun run typecheck                # tsc --noEmit
-bun test                         # 100 pass / 0 fail（10 个测试文件）
+bun test                         # 115 pass / 0 fail（11 个测试文件）
 bun run demo                     # 演示模式：http://127.0.0.1:14327/
 bun run start                    # 真实模式：http://127.0.0.1:14327/
 OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start # 显式启用只读探针
@@ -94,14 +94,14 @@ RECOVERY_URL=http://127.0.0.1:8090 bun src/server.ts
 
 ## 安装到 Magpie
 
-仓库：`https://github.com/HeatonZ/opencode2api-manager`。仓库产品版本见 `package.json`（**`0.3.1`**）。本版经独立复审后合并发布，**未部署、未替换、未重启已安装插件**，也未修改 Magpie/NAS 配置。
+仓库：`https://github.com/HeatonZ/opencode2api-manager`。仓库产品版本见 `package.json`（**`0.4.0`**）。本版经独立复审后合并发布，**未部署、未替换、未重启已安装插件**，也未修改 Magpie/NAS 配置。
 
 已安装版本曾通过 `github:HeatonZ/opencode2api-manager` 安装，本机 Magpie 位于 `F:\soft\magpie\magpie.exe`。仓库按真实页面插件示例接线：
 
 - `package.json`：`type: "module"`、`main`/`exports` 指向 `index.ts`；`magpie.name`、`magpie.summary`、`magpie.page`（`file: page/index.html`、`icon: page/icon.svg`、`reads: ["providers:list"]`、`service: {port: 14327, option: "port"}`、`keepAlive: true`）、`magpie.options`。
 - `page/index.html`：先加载 `_magpie/bridge.js`，再加载 `page/boot.js`。
 - `page/boot.js`：读取 `window.magpie.ready`（`lang`/`dark`）、`window.magpie.options.get()`（`port`）和 `window.magpie.service`，跳转到本地服务页面。
-- `index.ts`：导出与示例一致的插件工厂签名，并 `export default { id, server }`；`server` 在 Magpie 调用时通过 `src/port-retry.ts` 启动 `src/server.ts` 的本地服务，端口占用时短暂重试；并发调用共享同一次启动尝试，启动失败后下一次调用会重新尝试。未注册 provider/auth/config hook。
+- `index.ts`：不导出 `default`（Magpie 宿主看到 `default.server` 时只会加载那一个函数）；改为命名导出页面工厂 `Opencode2apiManagerPage` 和 16 个 `Site01`..`Site16` 供应商工厂。页面工厂通过 `src/port-retry.ts` 启动 `src/server.ts` 的本地服务，端口占用时短暂重试；并发调用共享同一次启动尝试，启动失败后下一次调用会重新尝试。供应商工厂由 `src/providers.ts` 实现。
 - 本地页面 UI：`ui/index.html` → `ui/providers.js` → `ui/app.js`。`providers.js` 先于 `app.js` 加载，负责解析 `providers:list`。
 
 ## 安全边界
@@ -110,7 +110,7 @@ RECOVERY_URL=http://127.0.0.1:8090 bun src/server.ts
 - **CSP**：`frame-ancestors 'self' http://wails.localhost`，`img-src 'self' data:`；因此只渲染内联 data-URL logo。页面静态资源与 API 调用全部使用**相对路径**（`icon.svg`/`styles.css`/`providers.js`/`app.js`、`api/...`）。
 - **SSRF**：真实探针只接受 registry 固定的 `healthUrl`（匿名 `/healthz`），且只能由**实例 ID** 解析；任何 URL/主机名输入都被丢弃。未设置白名单时按 DNS 可解析性选择登记实例。
 - **只读**：`HttpProbe` 只做 `GET`，不携带 key/token/cookie。`providers:list` 只读取 Magpie 本机 bridge，不发起网络请求、不转发到任何实例。
-- **凭据**：不包含任何 key、token 或历史凭据；key 仍由各实例与现有 provider 插件持有，本插件不读取也不共享。
+- **凭据**：不包含任何 key、token 或历史凭据；16 个供应商的 API key 只通过 Magpie 原生登录存储，由各 provider 的 auth loader 读取。fetch 只发往对应登记 origin、强制 Bearer、清除 Cookie/其他 key 头、禁止重定向；不共享也不转发到其他实例。
 - **持久化**：本地 JSON 原子写入（临时文件 + rename），只保存巡检/开关等非凭据状态；进程重启后旧健康、失败连击与最近检查时间失效为未检查。审计与错误文本会脱敏（Bearer、`sk-`、token/secret/password/key、URL 凭据等）。
 - **后端禁用状态**：真实 SSH/Docker/Windows 执行因无法证实归属而**明确 disabled**；仅保留 `RemoteDriver` 接口、`DisabledRemoteDriver`、演示用 `DemoRemoteDriver` 和配置校验/固定 argv 构建内核。`/api/restart` 真实模式返回 `409 driver_unavailable`。
 - **历史身份**：my-1..4、oracle-1..2、nas-1..2、mir-1..8 的地址来自历史 `sites.json`，仅作身份标注；历史登记不代表今日健康。

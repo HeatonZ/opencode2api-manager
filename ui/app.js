@@ -266,7 +266,7 @@
       const extra = connections.filter((row) => !ids.includes(row.id)).length
       if (extra > 0) notes.push(`另有 ${extra} 个 provider 不在 16 个登记清单内，本页不归并。`)
     }
-    notes.push("本页只读：不接管 provider ID、不改 provider 配置、不转发请求。")
+    notes.push("本页只读展示；16 个供应商在 Magpie 供应商设置中分别配置与登录，本页不转发请求。")
     note.textContent = notes.join(" ")
 
     if (!ids.length) {
