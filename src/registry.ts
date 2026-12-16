@@ -88,8 +88,9 @@ export function providerInfo() {
   return {
     managed: true,
     independent: false,
-    count: REGISTRY.length,
-    note: "本插件导出 16 个 opencode2api 供应商定义，可在 Magpie 供应商设置中分别配置与登录；不转发请求、不共享 key。",
-    providerIds: REGISTRY.map((r) => r.providerId),
+    count: 1,
+    providerId: "opencode2api",
+    note: "本插件在 Magpie 中只注册 1 个供应商 opencode2api；16 个实例的 endpoint 与各自 API key 在插件页面的「聚合供应商配置」里集中管理，按请求模型路由，不跨实例共享 key。",
+    providerIds: ["opencode2api"],
   }
 }

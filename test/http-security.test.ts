@@ -153,6 +153,7 @@ describe("local HTTP security", () => {
     expect(new Set(calls)).toEqual(new Set([
       "api/state",
       "api/check",
+      "api/provider-config",
     ]))
     // 页面在前缀下加载时，app.js 里的相对 fetch 会按文档基准解析到 <前缀>/api/*
     const pageUrl = base.href.endsWith("/") ? base : new URL(`${base.href}/`)

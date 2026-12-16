@@ -1,68 +1,33 @@
-# opencode2api 供应商连接（Magpie 本地页面插件）
+# opencode2api 聚合供应商（Magpie 插件）
 
-Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.4.0**）：提供 **16 个可分别配置的 opencode2api 供应商连接**（原生 API key 登录、模型发现、免费模型过滤与 429/502/504 冷却处理），并附带只读的实例健康总览页面。凭据只由 Magpie 原生存储；fetch 只发往当前配置的 origin，**不跨实例路由、不共享 key、不执行远端控制**。
+Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.5.0**）。Magpie 中**只有一个**供应商 `opencode2api`；原来的 **16 个** opencode2api 实例的 endpoint 和各自的 API key 都在插件页面的「聚合供应商配置」里集中维护。插件按请求里的模型路由到对应实例，每个实例只用自己的 key；实例 429/502/504 或网络失败时自动换下一个可用实例。**不共享 key、不把请求转发到其他实例、不执行任何远端重启或停用控制**。
 
-## 这版是什么 / 不是什么
+## 它做什么
 
-- **是供应商插件**：`index.ts` 导出 `Site01`..`Site16` 共 16 个供应商工厂，注册 16 组 provider/auth hook，使用历史清单的 16 个 `providerId`；安装后可在 Magpie 供应商界面逐个配置、登录或禁用。同时附带只读的 16 连接总览面板：按历史清单的 16 个 `providerId` 归并 Magpie `providers:list` 的连接状态、模型数，并与 `/api/state` 的 16 个历史实例健康、冷却时间、recovery sidecar 只读状态并排展示。
-- **凭据与连接边界**：API key 只通过 Magpie 原生登录界面录入并保存在 Magpie 原生存储中；本插件不落盘、不读取其它实例的 key。每次 fetch 只发往当前工厂配置的 origin，注入该连接的 Bearer key，清除 Cookie 与其它 key 头，禁止重定向；**不读取、不合并、不代理、不转发到其它实例**，页面不包含 key，也不提供跨实例路由。
-- **不接管旧插件配置**：旧 `opencode2api-cooldown` 插件若仍占用同一 provider ID，可能出现同 ID 冲突；由你在 Magpie 中逐个用 “Use for” 选择本插件，或手动禁用旧插件。本插件**不接管、不修改、不自动停用旧插件，也不自动改 NAS 配置**。
-- **不再有重启/停用控制**：0.3.0 从 UI 彻底移除了全局自动重启开关、逐实例自动重启开关、人工停用、重启按钮、确认弹窗和审计中的重启动作。页面只保留刷新、检查全部、单实例检查与只读状态。
-- **后端 API 仍在，但 UI 不暴露**：`/api/restart`、`/api/settings/global-auto`、`/api/settings/instance-auto`、`/api/settings/instance-disabled` 仍保留在 `src/server.ts` 供既有测试和历史兼容，但 `ui/app.js` 不再调用其中任何一个。真实远端驱动仍是 **disabled**：`/api/restart` 在真实模式返回 `409 driver_unavailable`，演示模式也只是模拟。本版没有交付、也没有启用任何真实远端控制能力。
-- 已安装的旧版服务保持原样；本轮没有部署、替换、停止或重启任何实例、Magpie 或 NAS 配置，也没有安装软件。
+- **一个供应商**：`index.ts` 命名导出 `Opencode2apiManagerPage`（页面服务）和 `Opencode2apiProvider`（唯一供应商工厂），不导出 `default`。`Opencode2apiProvider` 返回 `config`、`auth`、`provider.models` 三个 hooks，provider id / 名称都是 `opencode2api`。
+- **16 个实例集中配置**：插件页面的「聚合供应商配置」区域有 16 行，每行可改 endpoint、填/换/清空 API key、启用或禁用。保存后立即生效，后端同时失效模型缓存。
+- **按模型路由**：模型发现并发查询所有 enabled 且有 key 的实例，只保留免费模型（含 `big-pickle`），按模型 ID 去重并缓存 30 秒；聊天请求按请求体里的 `model` 选支持该模型的实例，优先未冷却、最近成功更早的实例。若已知支持该模型的实例都失败，会继续按顺序尝试其他 enabled 实例（每个实例仍只用它自己的 key）；请求体为不可重放的流时只尝试第一个候选，不重试，也不会把未收到请求的实例标成冷却。
+- **冷却与切换**：429 按 `Retry-After`（秒数/HTTP-date，封顶 3600 秒，缺失默认 60 秒）冷却；502/504 默认冷却 3600 秒；网络错误和临时 5xx 冷却 30 秒。只在还没返回响应前换下一个实例重试；流式响应一旦返回不再重试。全部不可用时返回 429 并带封顶的 `retry-after`。
+- **Magpie 登录 key 只是本地占位**：在 Magpie 的 `opencode2api` 供应商登录界面填任意非空“本地访问 key”即可（例如 `local`）。这个 key 只用于让 Magpie 认为已登录，绝不会发往任何上游；真正发往 16 个实例的 Bearer 始终取自插件配置里对应实例的 key。
+- **配置重读**：每次读取/请求前按文件 mtime+大小检测变化，页面保存后同一进程立即失效模型缓存；若页面服务和供应商 hooks 分属不同进程/模块实例，下一次读取会从文件重新加载，不会静默使用旧配置。
+- **凭据保存**：真实模式持久化到插件配置数据文件（开发检出为 `data/provider-config.json`；经 Magpie 安装时放在插件目录外的 Magpie 配置根下，例如 `/config/magpie/opencode2api-manager/provider-config.json`，避免更新/重装 `node_modules` 时丢 key；可用 `OPENCODE2API_MANAGER_PROVIDER_STATE` 覆盖路径）。文件权限尽力设为 `0600`（POSIX 用 chmod，Windows 尽力用 icacls 移除继承并只授予当前用户；权限加固失败时不阻断保存，但会在已知缺口里说明）。目录不存在会创建；写入走临时文件 + fsync + rename。API 与页面只返回脱敏视图（`hasKey` + 后 4 位 `keyHint`），不回显完整 key；key 不写入日志、错误文本或 manager 状态。演示模式下配置只在内存里，不读取真实配置文件。
+- **旧插件关系**：旧 `opencode2api-cooldown` 插件注册的是 16 个 `opencode2api-*` provider ID，本插件只注册一个 `opencode2api`，ID 不冲突，可保留也可按需禁用。本插件已包含同样的免费模型过滤和 429/502/504 冷却处理，切到本插件后行为一致。
+- **页面只读部分**：保留实例分组、只读 `/healthz` 巡检、recovery sidecar 只读状态、审计（隐藏重启/停用事件）。不保存任何重启/停用/自动重启控件；后端 `/api/restart` 等旧 API 仍在但 UI 不调用，真实驱动仍是 `disabled`，`/api/restart` 返回 `409 driver_unavailable`。`providers:list` 仍用于显示 Magpie 里 `opencode2api` 的连接状态，缺失时显示“状态未知”，不编造。
 
-## 供应商连接面板怎么工作
-
-`package.json` 的 `magpie.page` 声明了：
-
-```json
-"reads": ["providers:list"]
-```
-
-页面在 Magpie 宿主内通过 `window.magpie.read?.("providers:list")` 读取 provider 列表。Magpie bridge 的返回值在不同版本可能是数组、`{ providers: [...] }`、`{ data: [...] }` 或 id 键对象；`ui/providers.js` 做容错归并：
-
-- 只接受 `id` / `providerId`（数组/容器形式）或对象键（map 形式）作为 providerId；
-- 读取 `name`、`signedIn`、`on`（兼容 `enabled`）、`models` / `modelCount`；
-- **字段缺失一律保持 `null`，UI 显示“状态未知”**，绝不猜测或编造连接状态；
-- 只保留 `data:image/...` 内联 logo（页面 CSP 是 `img-src 'self' data:`），远端 logo 不渲染，改用首字母占位；
-- 重复 ID 合并时只填充空字段，不覆盖已有值。
-
-归并结果按 `src/registry.ts` 的 16 个登记 `providerId` 展示，每一行同时显示：
-
-- Magpie 连接状态（已连接 / 未连接 / 状态未知）与启用状态（启用 / 已停用 / 状态未知）；
-- 模型数（缺失时“状态未知”）；
-- 对应历史实例的健康、最近检查时间、冷却至；
-- 实例端点与历史登记身份。
-
-### 供应商工厂与 `options.sites`
-
-`Site01`..`Site16` 按**数组位置**读取 Magpie 插件 options 的 `sites`：
-
-- **未设置** `sites`：16 个工厂全部启用，ID 与 endpoint 取 `src/registry.ts` 的历史登记值。
-- **`sites: []`**：关闭全部 16 个工厂（每个工厂返回空 hooks）。
-- **部分数组**：只有对应位置的工厂导出 provider/auth hook，其余位置为空；元素只能使用登记的 provider ID（允许原始 ID）。
-- `sites` **只用于非凭据的 `name` / `endpoint` 覆盖**，不接受 key/token 等凭据字段；字段含凭据或多余字段会校验失败。API key 仍只在 Magpie 供应商界面登录、由 Magpie 原生保存。
-
-可复制示例（地址均为示例地址，ID 为允许的原始 ID）：
-
-```json
-{
-  "sites": [
-    { "id": "opencode2api-my", "name": "示例 My", "endpoint": "http://example.invalid:8080/v1" },
-    { "id": "opencode2api-mir-8", "name": "示例 Mir 8", "endpoint": "http://example.invalid:9008/v1" }
-  ]
-}
-```
-
-**健康页范围**：只读健康总览与探针仍使用 `src/registry.ts` 的**历史登记端点**，**不检查、不验证、不探测 `options.sites` 覆盖后的 endpoint**；覆盖只影响供应商工厂的 `config`、登录后的 fetch 与模型发现。页面上的健康状态只代表历史登记端点的匿名 `/healthz` 结果。
-
-### 如何看连接状态
+## 页面与配置怎么用
 
 1. 在 Magpie 侧栏打开「opencode2api 供应商连接」页面（`page/index.html` 会跳转到本地服务）。
-2. 页面自动调用 `providers:list` 并渲染 16 行连接状态；点“刷新”重新读取。
-3. 如果页面是直接在普通浏览器打开的、或 Magpie 未提供 `providers:list`，连接列显示 **“状态未知”**，并说明读取失败原因；这是预期行为，不编造。
-4. `signedIn` / `on` 缺失的 provider 同样显示“状态未知”。Magpie 返回的 provider 不在 16 个登记清单内时，页面只提示数量，不做归并。
-5. 实例健康来自只读 `/healthz` 探针（见下节），与连接状态是两条独立证据：**连接正常不代表实例健康，实例 HTTP 可达也不代表 key 可用**。
+2. 在「聚合供应商配置」里为 16 个实例填写 endpoint 和各自的 API key，按需勾选启用/禁用或清空已保存的 key，点「保存聚合配置」。
+3. 在 Magpie 的供应商设置里只配置 `opencode2api` 一个供应商：登录 key 填任意非空值即可；模型列表来自 16 个实例的免费模型合并。
+4. 页面不会显示已保存的完整 key；输入框留空表示保留原 key。清空 key 需勾选“清空 key”。
+
+### 接口（均需 `X-Manager-Token`）
+
+- `GET /api/provider-config`：返回脱敏的 16 条配置、`persistent`、`demo`、`problems`。
+- `POST /api/provider-config`：body `{ "configs": [{ "id": "my-1", "endpoint": "http://...", "apiKey": "可选；空表示保留", "enabled": true, "clearKey": false }] }`。任意一条非法则整体 400 不写入；不接受未知实例 ID、重复 ID、URL 凭据、query/fragment、非 HTTP(S) 协议或未知字段。
+- `GET /api/state`、`POST /api/check`：原有只读巡检与检查接口，语义不变。
+
+`package.json` 的 `magpie.page` 声明 `"reads": ["providers:list"]` 和 `"service": {"port": 14327, "option": "port"}`；无 `magpie.options.sites` 供应商配置，16 个实例全部在插件页面配置。
 
 ## 运行
 
@@ -70,114 +35,67 @@ Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.4.0**）：提供 **16
 cd F:\code\opencode2api-instance-manager
 bun install                      # 仅 devDependencies：bun-types、typescript
 bun run typecheck                # tsc --noEmit
-bun test                         # 125 pass / 0 fail（11 个测试文件）
+bun test                         # 123 pass / 0 fail（11 个测试文件）
 bun run demo                     # 演示模式：http://127.0.0.1:14327/
 bun run start                    # 真实模式：http://127.0.0.1:14327/
 OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start # 显式启用只读探针
 ```
 
 - 只监听 `127.0.0.1`。会话令牌在打开页面时由本地服务注入 HTML，**不会写入日志或 URL**；不要分享页面 HTML。
-- `bun run demo` 使用内存状态，不访问网络，页面顶部明确标注“演示模式”，检查结果为模拟数据。演示模式**忽略** `OPENCODE2API_MANAGER_PROBE_ALLOWLIST` 与 `RECOVERY_URL`。
-- `bun run start` 默认对 DNS 可解析的登记实例启用匿名只读 `/healthz` 探针；DNS 不可解析的实例显示“未检查”。UI 不提供任何写操作，远端驱动 disabled。
-- 可用环境变量：`OPENCODE2API_MANAGER_PORT`、`OPENCODE2API_MANAGER_STATE`（真实模式持久化 JSON 路径，默认 `data/manager-state.json`，不含凭据）、`OPENCODE2API_MANAGER_DEMO=1`、`RECOVERY_URL`（必须是本机 loopback，如 `http://127.0.0.1:8090`）、`OPENCODE2API_MANAGER_PROBE_ALLOWLIST`（逗号分隔的**实例 ID**，默认空）。
+- `bun run demo` 使用内存配置与模拟数据，页面顶部明确标注“演示模式”；演示模式不读取真实 `provider-config.json`、不访问网络，也忽略探针与 `RECOVERY_URL`。
+- 环境变量：`OPENCODE2API_MANAGER_PORT`、`OPENCODE2API_MANAGER_STATE`（巡检状态 JSON，默认 `data/manager-state.json`，不含凭据）、`OPENCODE2API_MANAGER_PROVIDER_STATE`（16 个实例的 endpoint/key 配置；默认开发检出为 `data/provider-config.json`，Magpie 安装环境在配置根 `opencode2api-manager/provider-config.json`）、`OPENCODE2API_MANAGER_DEMO=1`、`RECOVERY_URL`（仅 loopback）、`OPENCODE2API_MANAGER_PROBE_ALLOWLIST`（逗号分隔实例 ID）。
 
 ### 更新切换时的端口重试
 
-Magpie 更新插件时，新进程可能早于旧进程释放 `14327`。`index.ts` 的插件工厂现在用 `src/port-retry.ts` 做有界重试：最多 60 次、每次间隔 250ms（约 15 秒）。仅对 `EADDRINUSE` 及 Bun 的 `Is port ... in use?` / `address already in use` 文案重试；其它错误立即失败，15 秒后仍占用则抛出原始错误。
+Magpie 更新插件时，新进程可能早于旧进程释放 `14327`。页面工厂用 `src/port-retry.ts` 做有界重试：最多 60 次、每次间隔 250ms（约 15 秒）。仅对 `EADDRINUSE` 及 Bun 的 `Is port ... in use?` / `address already in use` 文案重试；其他错误立即失败，15 秒后仍占用则抛出原始错误。
 
 重试期间始终只尝试绑定自己的本地服务（`127.0.0.1`），**不探测、不接管、不转发到任何未知监听者**。并发调用共享同一个启动 Promise；启动最终失败后重置，下一次调用可以重新尝试。
 
 ### 只读健康探针
 
-```sh
-# 默认：对 DNS 可解析的登记实例启用匿名 GET /healthz（本机实测 14/16）
-bun src/server.ts
-# 只探指定的登记实例 ID（不是 URL 列表）
-OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,mir-1 bun src/server.ts
-# 显式空值：彻底关闭真实探针，退回未连接
-OPENCODE2API_MANAGER_PROBE_ALLOWLIST= bun src/server.ts
-```
-
-- 健康判据是匿名 `GET <endpoint host>/healthz`，**只证明进程 HTTP 可达**。历史 `/v1/models` 匿名实测全为 `401`，那是正常鉴权，不再作为健康判据；`healthz=200` **不代表**上游 key、额度或模型列表可用。
-- 白名单取值只能是 `INSTANCE_IDS` 里的实例 ID。服务端用 `getInstance(id)` 解析成 registry 固定的 `healthUrl`，**不接受 URL/主机名/IP**；未知条目被丢弃。
-- 未设置白名单时按 DNS 解析结果选择登记实例：解析失败的跳过（本机 nas-1/nas-2 的 Docker 内部主机名），不抛异常。可用 `StartOptions.resolveHost` 在测试中注入解析函数。
-- 显式白名单为空（`OPENCODE2API_MANAGER_PROBE_ALLOWLIST=` 或 `probeAllowIds: []`）时明确关闭探针。
-- 探针请求只发 `GET`，不带 `Authorization`/key/cookie，`redirect: "error"`，默认 5s 超时，非 2xx 正文最多读 2048 字节。
-- 后台巡检仅在探针启用时启动，`stop()` 后停止。启用探针**不等于**允许重启：driver 仍 disabled。
+- 健康判据是匿名 `GET <registry endpoint host>/healthz`，只证明进程 HTTP 可达，不代表 key、额度或模型可用。
+- 白名单只能是 `INSTANCE_IDS` 里的实例 ID，服务端解析为 registry 固定 `healthUrl`，不接受 URL/主机名/IP；显式空白名单关闭探针。
+- 未设置白名单时按 DNS 可解析性选择（本机 14/16；nas-1/nas-2 的内部主机名仅 NAS 网络内可解析）。
+- 健康页始终按 `src/registry.ts` 的**历史登记端点**探测，**不检查、不验证、不探测**玩家在「聚合供应商配置」里覆盖后的 endpoint；页面健康状态只代表历史登记端点结果。
 
 ### recovery sidecar（默认未连接）
 
-```sh
-RECOVERY_URL=http://127.0.0.1:8090 bun src/server.ts
-```
-
-- `RECOVERY_URL` 必须是 **loopback**（`127.0.0.1` / `localhost` / `[::1]`）且不能带路径、query、userinfo；非法或非 loopback 时启动不报错，只退回未连接。
-- 只读 `GET /status` 与 `GET /healthz`，无凭据、无重定向、3 秒超时；页面与 `/api/state` 里的 `recovery.live` **恒为 `false`**，`observed-active` 只体现在 `state`/`observedActive`，绝不当作 live `restingUntil`。
+`RECOVERY_URL` 必须是 loopback（`127.0.0.1` / `localhost` / `[::1]`）且不能带路径/query/userinfo；非法时退回未连接。只读 `GET /status` 与 `GET /healthz`，无凭据、无重定向、3 秒超时；`recovery.live` 恒为 `false`，`observed-active` 只作为只读下界展示，不当作 live。
 
 ## 安装到 Magpie
 
-仓库：`https://github.com/HeatonZ/opencode2api-manager`。仓库产品版本见 `package.json`（**`0.4.0`**）。**本版尚未发布**，未部署、未替换、未重启已安装插件，也未修改 Magpie/NAS 配置。
+仓库：`https://github.com/HeatonZ/opencode2api-manager`，产品版本见 `package.json`（**`0.5.0`**）。**本版尚未发布**，未部署、未替换、未重启已安装插件，也未修改 Magpie/NAS 配置。
 
-已安装版本曾通过 `github:HeatonZ/opencode2api-manager` 安装，本机 Magpie 位于 `F:\soft\magpie\magpie.exe`。仓库按真实页面插件示例接线：
-
-- `package.json`：`type: "module"`、`main`/`exports` 指向 `index.ts`；`magpie.name`、`magpie.summary`、`magpie.page`（`file: page/index.html`、`icon: page/icon.svg`、`reads: ["providers:list"]`、`service: {port: 14327, option: "port"}`、`keepAlive: true`）、`magpie.options`。
-- `page/index.html`：先加载 `_magpie/bridge.js`，再加载 `page/boot.js`。
-- `page/boot.js`：读取 `window.magpie.ready`（`lang`/`dark`）、`window.magpie.options.get()`（`port`）和 `window.magpie.service`，跳转到本地服务页面。
-- `index.ts`：不导出 `default`（Magpie 宿主看到 `default.server` 时只会加载那一个函数）；改为命名导出页面工厂 `Opencode2apiManagerPage` 和 16 个 `Site01`..`Site16` 供应商工厂。页面工厂通过 `src/port-retry.ts` 启动 `src/server.ts` 的本地服务，端口占用时短暂重试；并发调用共享同一次启动尝试，启动失败后下一次调用会重新尝试。供应商工厂由 `src/providers.ts` 实现。
-- 本地页面 UI：`ui/index.html` → `ui/providers.js` → `ui/app.js`。`providers.js` 先于 `app.js` 加载，负责解析 `providers:list`。
-
-安装完成后，请在 Magpie 供应商界面**逐个**为这 16 个连接配置、用 API key 登录或按需禁用；不要在插件 options 中填写任何 key。若旧 `opencode2api-cooldown` 插件仍占用同 ID，请用 “Use for” 选择本插件或手动禁用旧插件；本插件不会自动改 NAS 或旧插件配置。
+- `package.json`：`type: "module"`、`main`/`exports` 指向 `index.ts`；`magpie.page` 与 `magpie.options` 保留页面服务端口。
+- `page/index.html` → `_magpie/bridge.js` → `page/boot.js`；`boot.js` 读取 `window.magpie.ready` / `options.get()` / `window.magpie.service` 跳到本地服务页面。
+- `index.ts`：不导出 `default`；命名导出页面工厂与唯一供应商工厂，避免 Magpie 的 `default.server` 分支只加载一个函数。页面服务通过 `src/port-retry.ts` 启动；供应商由 `src/providers.ts`、`src/aggregate-provider.ts`、`src/provider-config.ts` 实现。
+- 本地页面：`ui/index.html` → `ui/providers.js` → `ui/app.js`。
 
 ## 安全边界
 
-- **HTTP**：仅监听 `127.0.0.1`；校验 Host；非 null Origin 必须与请求 Host/URL 精确同源。为兼容 Magpie 页面插件的 `sandbox="allow-scripts"` iframe（不透明源，`Origin: null`），页面/静态导航允许 `Sec-Fetch-Site: cross-site`，但 API 仍必须带每进程随机 `X-Manager-Token`。API 的 CORS/预检**只对 `Origin: null` 开放**；页面 HTML 与静态资源**绝不发 ACAO**。
-- **CSP**：`frame-ancestors 'self' http://wails.localhost`，`img-src 'self' data:`；因此只渲染内联 data-URL logo。页面静态资源与 API 调用全部使用**相对路径**（`icon.svg`/`styles.css`/`providers.js`/`app.js`、`api/...`）。
-- **SSRF**：真实探针只接受 registry 固定的 `healthUrl`（匿名 `/healthz`），且只能由**实例 ID** 解析；任何 URL/主机名输入都被丢弃。未设置白名单时按 DNS 可解析性选择登记实例。
-- **只读**：`HttpProbe` 只做 `GET`，不携带 key/token/cookie。`providers:list` 只读取 Magpie 本机 bridge，不发起网络请求、不转发到任何实例。
-- **凭据**：不包含任何 key、token 或历史凭据；16 个供应商的 API key 只通过 Magpie 原生登录存储，由各 provider 的 auth loader 读取。fetch 只发往对应登记 origin、强制 Bearer、清除 Cookie/其他 key 头、禁止重定向；不共享也不转发到其他实例。
-- **持久化**：本地 JSON 原子写入（临时文件 + rename），只保存巡检/开关等非凭据状态；进程重启后旧健康、失败连击与最近检查时间失效为未检查。审计与错误文本会脱敏（Bearer、`sk-`、token/secret/password/key、URL 凭据等）。
-- **后端禁用状态**：真实 SSH/Docker/Windows 执行因无法证实归属而**明确 disabled**；仅保留 `RemoteDriver` 接口、`DisabledRemoteDriver`、演示用 `DemoRemoteDriver` 和配置校验/固定 argv 构建内核。`/api/restart` 真实模式返回 `409 driver_unavailable`。
-- **历史身份**：my-1..4、oracle-1..2、nas-1..2、mir-1..8 的地址来自历史 `sites.json`，仅作身份标注；历史登记不代表今日健康。
-
-## 16 个探针地址实测（2026-12-16，只读、无凭据）
-
-对 16 个地址分别测匿名 `/v1/models` 与匿名 `/healthz`，不带任何 key/凭据、不写配置、不重启实例。**历史登记 ≠ 今日可达**。
-
-| 实例组 | /v1/models 匿名 | /healthz 匿名 | 结论 |
-| --- | --- | --- | --- |
-| my-1..4（4） | 401 | 200 | HTTP 可达；鉴权正常，不等于上游可用 |
-| oracle-1..2（2） | 401 | 200 | IPv6 地址可达；未验证代理/直连路径细节 |
-| mir-1..8（8） | 401 | 200 | HTTP 可达；鉴权正常 |
-| nas-1/2（2） | DNS 解析失败 | DNS 解析失败 | Docker 内部主机名，仅 NAS 网络内可解析 |
-
-结论：**14/16 通过匿名 `/healthz`，2/16 从本机 DNS 不可解析**。NAS 内部主机名在 NAS 容器内若可解析，可显式配置 `OPENCODE2API_MANAGER_PROBE_ALLOWLIST=nas-1,nas-2`。
+- **HTTP**：仅监听 `127.0.0.1`；校验 Host；非 null Origin 必须与请求 Host/URL 精确同源。为兼容 Magpie 的 `sandbox="allow-scripts"` iframe（`Origin: null`），页面/静态导航允许 `Sec-Fetch-Site: cross-site`，但 `/api/*` 必须带每进程随机 `X-Manager-Token`；CORS/预检只对 `Origin: null` 开放，页面与静态资源绝不发 ACAO。
+- **CSP**：`frame-ancestors 'self' http://wails.localhost`，`img-src 'self' data:`；页面静态与 API 全部相对路径。
+- **上游请求**：只接受占位 origin `http://opencode2api.local`，重写到实例 endpoint 前拒绝 URL 凭据；清除 Cookie、其他 API key、Proxy-Authorization、`Connection` 点名头与逐跳头，只注入该实例自己的 `Bearer`；`redirect: "error"`、`credentials: "omit"`。不使用 Magpie 登录 key 作上游鉴权，不把任何实例 key 泄露到响应、日志或错误。
+- **配置校验**：只接受 registry 的 16 个实例 ID；endpoint 必须是 HTTP(S)，禁止 URL userinfo、query、fragment；配置补丁只接受 `id`/`endpoint`/`apiKey`/`enabled`/`clearKey`，拒绝未知字段（包括任何额外 key/token）；错误信息不包含 key 或带凭据 URL。
+- **持久化**：`provider-config.json` 值包含 16 个实例 key，路径可覆盖，权限尽力 `0600`；API 只返回 `hasKey` 与后 4 位提示。巡检状态 JSON 不含凭据，错误/审计文本脱敏（Bearer、`sk-`、token/secret/password/key、URL 凭据等）。
+- **控制边界**：真实 SSH/Docker/Windows 驱动仍 `disabled`；`/api/restart` 在真实模式返回 `409 driver_unavailable`，UI 不暴露任何重启/停用操作。
 
 ## 测试
 
-`bun test`：**125 pass / 0 fail**（`test/` 下 11 个文件，1094 个 expect 断言）。
+`bun test`：**123 pass / 0 fail**（11 个测试文件）。
 
 `bun run typecheck`：`tsc --noEmit` 通过。
 
-覆盖：端口占用识别与有界重试（假 starter、非端口错误立即失败、原始错误原样抛出、默认 60×250ms）、共享启动器（并发只调用一次、失败后重置、成功后复用）、分类与恢复政策（阈值、非重试、健康清零、互斥、超时、退避、上限、停用、mir 拒绝）、配置/argv 安全校验、SSRF 白名单与真实 HttpProbe 有界正文读取/quota 分类、HTTP 令牌/精确同源 Origin/CSRF/严格 JSON media type/异常响应 CORS、sandbox `Origin: null` 预检与令牌 gating、HTML/静态资源不发 ACAO、CSP `frame-ancestors` 精确来源、UI 相对静态/API 路径、供应商面板静态断言与 `providers:list` 容错解析（数组/容器/map、缺失字段为 `null`、远端 logo 丢弃、重复 ID 合并）、UI 不再出现重启/停用 API 调用、审计隐藏重启/停用事件、演示模式忽略 RECOVERY_URL、recovery 只读语义、JSON 持久化与脱敏、进程重启后旧健康失效、后台巡检启停、源 sites.json 清单核对。
-
-- `test/providers.test.ts`（21 个用例）覆盖 16 个供应商工厂的 ID/配置与不同 key 隔离（mock fetch，不访问网络）、`sites` 默认 16 / 空数组关闭 / 部分数组按位置导出、POST Request body 与重定向禁止、凭据头与 Connection 指定头清除、跨 origin 拒绝先于读取 key、504→429 与 HTTP-date / ms 冷却上限（固定时钟）、取消 signal、畸形 catalog、严格 cost 判定与 `__proto__` 模型 ID 的 null 原型 catalog。
-- `test/provider-console.test.ts`：22 个用例，覆盖 `package.json` 的 `magpie.page.reads = ["providers:list"]`、版本 0.4.0、DOM 不再包含重启/停用控件、`ui/app.js` 只调用 `api/state` 与 `api/check`、`window.magpie.read?.("providers:list")` 接线、容错解析行为与 README 定位（供应商插件、options.sites 范围、健康页边界与未发布说明）。
-- `test/read-only-probe.test.ts`（15 个用例）覆盖 healthUrl 派生、默认 DNS 选择、显式白名单、空白名单关闭、后台巡检、驱动仍 disabled 与 recovery 链路。
-
-## 文件路径
-
-- 插件入口与清单：`index.ts`、`package.json`、`tsconfig.json`
-- 核心：`src/port-retry.ts`（更新切换端口占用重试）、`src/registry.ts`（16 历史实例）、`src/policy.ts`（恢复政策）、`src/driver.ts`（驱动安全内核）、`src/checker.ts`（SSRF 安全探针/演示探针）、`src/store.ts`（持久化/脱敏）、`src/recovery.ts`（只读 sidecar）、`src/manager.ts`、`src/server.ts`
-- Magpie 页面：`page/index.html`、`page/boot.js`、`page/icon.svg`
-- 本地页面 UI：`ui/index.html`、`ui/providers.js`（`providers:list` 容错解析）、`ui/app.js`、`ui/styles.css`、`ui/icon.svg`
-- 测试：`test/*.test.ts`
+- `test/providers.test.ts`：单供应商导出/配置/鉴权；配置存取、脱敏、保留/清空 key、原子拒绝、URL 校验、0600 权限（非 Windows）；模型发现并发失败容忍、免费过滤、去重与缓存；按模型路由到正确的实例与独立 key、Magpie 占位 key 不外发、跨 origin 与凭据拒绝、429 冷却重试/封顶、502/504 转换、流式不重试；GET/POST `/api/provider-config` 的令牌门槛、脱敏与保存校验。
+- `test/provider-console.test.ts`：页面包含 `provider-config-section`/16 行配置渲染/保存接线；`providers:list` 容错解析只认单个 `opencode2api`；外部 provider 不混计；凭据不进入 DOM/可访问标签；README 与版本断言。
+- 其他测试覆盖端口重试、分类恢复政策、SSRF 白名单探针、HTTP 安全/CORS/CSP、演示模式、recovery 只读语义、持久化脱敏等既有行为。
 
 ## 已知缺口与剩余风险
 
-- 本版 `0.4.0` **尚未发布、尚未部署到真实 Magpie，尚未做真实宿主验收**（包括 16 个 provider/auth hook 的真实 API key 登录，以及 `providers:list` 的真实返回结构）；已安装旧版服务保持原样。未来部署/重载需单独授权，本轮不操作既有监听端口。
-- `providers:list` 的真实返回结构只按 Magpie bridge 约定与容错分支处理，**未在真实宿主内实测**；字段缺失时 UI 明确显示“状态未知”，不会编造。真实宿主若返回不同字段名，需要按实际结构补充解析（仍保持未知优先）。
-- 真实远端控制未交付（仍 disabled）；`/api/restart` 等后端 API 只为历史兼容和测试保留，**UI 不暴露**。接入前需在目标主机验证 SSH 别名、容器/服务归属、权限与回滚。
-- 只读探针默认按 DNS 可解析性启用（本机 14/16）；NAS 两个内部主机名需显式配置且在 NAS 网络内运行才可达。
-- 真实连接状态（Magpie `signedIn`）与实例健康是两条独立证据；本页不推断上游 key、额度或模型可用性。
-- 未连接真实 recovery sidecar；只读契约按参考实现并通过假 fetch 测试。
-- 持久化为 JSON（不是 SQLite），已满足无凭据持久化要求。
+- 本版 `0.5.0` **尚未发布、尚未部署到真实 Magpie，尚未做真实宿主验收**（包括单供应商登录、16 实例配置保存、真实模型发现与路由、429 冷却切换）；已安装的 v0.4.0/v0.3.x 保持原样。未来部署/重载需单独授权。
+- 模型路由依赖最近一次 30 秒缓存的支持实例集合；未命中模型或缓存过期时会按实例顺序尝试，可能需要多一次失败重试。
+- 不支持跨实例合并同名模型的不同参数或按额度/延迟做精细加权；只做了“支持该模型的实例优先、未冷却优先、最近成功更早优先”。
+- 健康页不探测页面里覆盖后的 endpoint；真实实例 key 和配置需要用户自己在插件页面填写，未在仓库包含任何真实 key。
+- 仅支持 API key 的 opencode2api 实例；旧的 OAuth/其他鉴权形态不在本插件范围内。
+- `provider-config.json` 是本地明文 JSON（依赖本机文件权限保护）；Windows 上 chmod 不生效，插件会尽力用 icacls 收紧，但无法保证在所有文件系统/权限模型下都只允许当前用户读取；如需更强隔离请使用系统磁盘加密或严格的用户目录 ACL。
+- 页面/API 会原样显示 endpoint URL；不要把 token 等秘密塞进 endpoint 的路径或子域名（URL 凭据、query、fragment 已被拒绝）。

@@ -28,8 +28,8 @@ function loadProviderListHelpers() {
 
 describe("package manifest declares the read-only provider listing", () => {
   test("version and summary describe the unified read-only console", () => {
-    expect(pkg.version).toBe("0.4.0")
-    expect(pkg.magpie.summary.zh).toBe("在 Magpie 中提供 16 个可配置的 opencode2api 供应商连接，并只读展示实例健康状态")
+    expect(pkg.version).toBe("0.5.0")
+    expect(pkg.magpie.summary.zh).toBe("Magpie 只登记一个 opencode2api 供应商，16 个实例在插件页集中配置并聚合路由，附带只读健康总览")
     expect(pkg.magpie.page.reads).toEqual(["providers:list"])
   })
 
@@ -72,6 +72,9 @@ describe("UI DOM contains no restart or disable controls", () => {
       "check-all-btn",
       "banner",
       "stats",
+      "provider-config-section",
+      "provider-config-list",
+      "provider-config-save",
       "providers-section",
       "providers-list",
       "providers-pill",
@@ -104,7 +107,7 @@ describe("app.js only calls read-only APIs and reads providers:list", () => {
   test("no restart/disable/auto POST helpers remain in the UI", () => {
     const calls = [...appJs.matchAll(/\bapi\("([^"]+)"/g)].map((match) => match[1])
     expect(calls.length).toBeGreaterThan(0)
-    expect(new Set(calls)).toEqual(new Set(["api/state", "api/check"]))
+    expect(new Set(calls)).toEqual(new Set(["api/state", "api/check", "api/provider-config"]))
     expect(appJs).not.toContain("api/restart")
     expect(appJs).not.toContain("api/settings/")
     expect(appJs).not.toContain("openRestartModal")
@@ -233,7 +236,7 @@ class RenderNode {
 }
 
 async function renderConsole(raw: unknown, error?: string) {
-  const ids = Array.from({ length: 16 }, (_, i) => `registered-${i}`)
+  const ids = ["opencode2api"]
   const nodes = new Map<string, RenderNode>()
   let complete!: () => void
   const rendered = new Promise<void>((resolve) => { complete = resolve })
@@ -252,11 +255,36 @@ async function renderConsole(raw: unknown, error?: string) {
   new Function("window", providersJs)(window)
   const state = {
     providers: { providerIds: ids },
-    instances: ids.map((providerId) => ({ providerId, lastHealth: "unchecked" })),
+    instances: Array.from({ length: 16 }, (_, i) => ({
+      providerId: `old-${i}`,
+      id: `inst-${i}`,
+      label: `inst-${i}`,
+      lastHealth: "unchecked",
+      endpoint: `http://inst-${i}.test/v1`,
+    })),
     audit: [],
   }
+  const fetchMock = async (input: string) => {
+    if (String(input).includes("api/provider-config")) {
+      return Response.json({
+        ok: true,
+        persistent: false,
+        demo: false,
+        configs: Array.from({ length: 16 }, (_, i) => ({
+          id: `inst-${i}`,
+          providerId: `old-${i}`,
+          endpoint: `http://inst-${i}.test/v1`,
+          enabled: true,
+          hasKey: i === 0,
+          keyHint: "••••cret",
+        })),
+        problems: [],
+      })
+    }
+    return Response.json(state)
+  }
   new Function("window", "document", "Node", "fetch", "setInterval", appJs)(
-    window, document, RenderNode, async () => Response.json(state), () => 0,
+    window, document, RenderNode, fetchMock, () => 0,
   )
   await rendered
   return { nodes, ids }
@@ -270,21 +298,22 @@ function renderedText(nodes: Map<string, RenderNode>): string {
 const credentialText = "failed https://review-user:review-password@host.example Bearer review-bearer-secret sk-review-token-secret api_key=review-key-secret"
 
 describe("real provider console rendering regressions", () => {
-  test("external providers affect only the unregistered count, not the 16 registered connections", async () => {
+  test("external providers do not count as the single registered provider", async () => {
     const { nodes } = await renderConsole([
-      { id: "registered-0", signedIn: true },
+      { id: "opencode2api", signedIn: true },
       { id: "external-1", signedIn: true, name: "External" },
       { id: "external-2", signedIn: false },
     ])
-    expect(nodes.get("providers-pill")!.textContent).toBe("1 / 16 已连接")
-    expect(nodes.get("stats")!.textContent).toContain("连接已确认1 / 16")
-    expect(nodes.get("providers-note")!.textContent).toContain("另有 2 个 provider 不在 16 个登记清单内")
-    expect(nodes.get("providers-list")!.children).toHaveLength(16)
+    expect(nodes.get("providers-pill")!.textContent).toBe("1 / 1 已连接")
+    expect(nodes.get("stats")!.textContent).toContain("连接已确认1 / 1")
+    expect(nodes.get("providers-note")!.textContent).toContain("另有 2 个 provider 不在登记清单内")
+    expect(nodes.get("providers-list")!.children).toHaveLength(1)
     expect(nodes.get("providers-list")!.textContent).not.toContain("External")
+    expect(nodes.get("provider-config-list")!.children).toHaveLength(16)
   })
 
   test("provider names cannot leak credentials into text or accessible labels", async () => {
-    const { nodes } = await renderConsole([{ id: "registered-0", name: credentialText }])
+    const { nodes } = await renderConsole([{ id: "opencode2api", name: credentialText }])
     const text = renderedText(nodes)
     for (const secret of ["review-user", "review-password", "review-bearer-secret", "sk-review-token-secret", "review-key-secret"]) {
       expect(text).not.toContain(secret)
@@ -304,7 +333,7 @@ describe("real provider console rendering regressions", () => {
 
 describe("README documents the provider configuration positioning", () => {
   test("version, bridge read and the no-forwarding boundary are stated", () => {
-    expect(readme).toContain("0.4.0")
+    expect(readme).toContain("0.5.0")
     expect(readme).toContain("更新切换时的端口重试")
     expect(readme).toContain("15 秒")
     expect(readme).toContain("providers:list")
@@ -321,16 +350,14 @@ describe("README documents the provider configuration positioning", () => {
     expect(readme).toContain("disabled")
   })
 
-  test("README states the real provider plugins, options.sites scope and health-page boundary", () => {
-    expect(readme).toContain("是供应商插件")
-    expect(readme).not.toContain("不是供应商插件")
-    expect(readme).toContain("options.sites")
-    expect(readme).toContain("示例地址")
-    expect(readme).toContain("健康页范围")
-    expect(readme).toContain("不检查、不验证、不探测")
-    expect(readme).toContain("Use for")
+  test("README states the single-provider model and local key storage", () => {
+    expect(readme).toContain("只有一个")
+    expect(readme).toContain("opencode2api")
+    expect(readme).toContain("0600")
+    expect(readme).toContain("不共享")
+    expect(readme).toContain("不转发")
     expect(readme).toContain("尚未发布")
     expect(readme).not.toContain("合并发布")
-    expect(readme).not.toContain("0.3.1")
+    expect(readme).toContain("版本 **0.5.0**")
   })
 })
