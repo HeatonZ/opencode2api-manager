@@ -111,7 +111,7 @@ export function capRetryHeaders(response: Response, now = Date.now()): Response 
     const value = raw.trim()
     if (NUMBER.test(value)) {
       const n = Number(value)
-      if (Number.isFinite(n) && n > cap) {
+      if (!Number.isFinite(n) || n > cap) {
         headers.set(header, String(cap))
         changed = true
       }

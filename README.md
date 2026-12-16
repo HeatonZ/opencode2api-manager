@@ -72,7 +72,7 @@ API 和页面仅返回 `hasKey` 与 `keyHint`：key 长度 > 8 时只给后 4 �
 ```sh
 bun install                      # 仅 devDependencies：bun-types、typescript
 bun run typecheck                # tsc --noEmit
-bun test                         # 164 pass / 0 fail（13 个测试文件）
+bun test                         # 165 pass / 0 fail（13 个测试文件）
 bun run demo                     # 演示模式：http://127.0.0.1:14327/
 bun run start                    # 真实模式：http://127.0.0.1:14327/
 OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start

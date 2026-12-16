@@ -226,6 +226,17 @@ describe("sixteen account hooks", () => {
     expect(seen.length).toBe(1)
   })
 
+  test("single fetch caps a huge numeric Retry-After instead of passing Infinity through", async () => {
+    const { hooks } = setup(async () => new Response("limited", {
+      status: 429,
+      headers: { "retry-after": "9".repeat(400) },
+    }))
+    const loaded = await load(hooks, account("my-1"))
+    const response = await loaded.fetch(`${loaded.baseURL}/chat/completions`)
+    expect(response.status).toBe(429)
+    expect(response.headers.get("retry-after")).toBe("3600")
+  })
+
   test.each([429, 502, 504])("single fetch caps %s without cross-instance retries or cooldown switching", async (status) => {
     let calls = 0
     const { hooks } = setup(async () => { calls++; return new Response("upstream failed", { status, headers: { "retry-after": "99999", "retry-after-ms": "99999999" } }) })
