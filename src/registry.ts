@@ -86,10 +86,10 @@ export function getInstance(id: string): HistoricalInstance | undefined {
 
 export function providerInfo() {
   return {
-    managed: false,
-    independent: true,
+    managed: true,
+    independent: false,
     count: REGISTRY.length,
-    note: "现有 opencode2api 供应商插件独立运行；本插件只做实例巡检/恢复管理，不接管供应商 ID，不改供应商配置。",
+    note: "本插件导出 16 个 opencode2api 供应商定义，可在 Magpie 供应商设置中分别配置与登录；不转发请求、不共享 key。",
     providerIds: REGISTRY.map((r) => r.providerId),
   }
 }
