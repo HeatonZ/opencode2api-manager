@@ -85,6 +85,41 @@ describe("local HTTP security", () => {
     expect((await api("/styles.css", { method: "OPTIONS", headers: { Origin: "null" } })).status).toBe(403)
   })
 
+  test("providers.js has JavaScript MIME and nosniff", async () => {
+    const res = await api("/providers.js")
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-type")).toBe("text/javascript; charset=utf-8")
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(await res.text()).toContain("normalizeProviderList")
+  })
+
+  test("providers.js rejects non-GET methods", async () => {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]) {
+      const res = await api("/providers.js", { method })
+      expect(res.status).toBe(method === "OPTIONS" ? 403 : 404)
+      expect(res.headers.get("access-control-allow-origin")).toBeNull()
+      expect(await res.text()).not.toContain("normalizeProviderList")
+    }
+  })
+
+  test("providers.js cannot be used for encoded path traversal", async () => {
+    // Encoded separators survive fetch URL normalization and reach the server.
+    for (const pathname of [
+      "/providers.js/..%2fpackage.json",
+      "/providers.js/%2e%2e%2fpackage.json",
+      "/providers.js/%2e%2e%5cpackage.json",
+      "/%2e%2e%2fproviders.js",
+      "/%2e%2e%5cproviders.js",
+    ]) {
+      const res = await api(pathname)
+      expect(res.status).toBe(404)
+      const body = await res.text()
+      expect(body).not.toContain("normalizeProviderList")
+      expect(body).not.toContain("opencode2api-manager")
+      expect(res.headers.get("access-control-allow-origin")).toBeNull()
+    }
+  })
+
   test("UI subresources and API calls stay relative under Magpie's plugin prefix", async () => {
     const base = new URL(PREFIXED_BASE_PATH, origin)
     const html = await (await api("/")).text()

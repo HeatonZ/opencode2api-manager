@@ -99,14 +99,14 @@
     const healthy = state.instances.filter((i) => i.lastHealth === "healthy").length
     const unhealthy = state.instances.filter((i) => i.lastHealth === "unhealthy").length
     const unchecked = state.instances.filter((i) => i.lastHealth === "unchecked").length
-    const connected = connections === null ? null : connections.filter((row) => row.signedIn === true).length
+    const connected = connections === null ? null : registeredConnectionCount()
     const box = $("stats")
     const cards = [
       ["实例总数", total, "idle"],
       ["健康", healthy, "ok"],
       ["异常", unhealthy, "bad"],
       ["未检查", unchecked, "idle"],
-      ["连接已确认", connected === null ? "状态未知" : `${connected} / ${total}`, connected ? "ok" : "idle"],
+      ["连接已确认", connected === null ? "状态未知" : `${connected} / ${providerIds().length}`, connected ? "ok" : "idle"],
       ["最近巡检", state.lastCheckAllAt ? (state.instances.some((i) => i.lastHealth !== "unchecked") ? formatRelative(state.lastCheckAllAt) : "未连接·未检查") : "从未", "idle"],
     ]
     box.replaceChildren(...cards.map(([label, value, cls]) =>
@@ -188,6 +188,11 @@
     return map
   }
 
+  function registeredConnectionCount() {
+    const map = connectionMap()
+    return providerIds().filter((id) => map.get(id)?.signedIn === true).length
+  }
+
   function instanceMap() {
     const map = new Map()
     for (const inst of state.instances || []) map.set(inst.providerId, inst)
@@ -248,7 +253,7 @@
     const ids = providerIds()
     const connMap = connectionMap()
     const instMap = instanceMap()
-    const connected = connections === null ? null : connections.filter((row) => row.signedIn === true).length
+    const connected = connections === null ? null : registeredConnectionCount()
 
     pill.textContent = connections === null ? "状态未知" : `${connected} / ${ids.length} 已连接`
     pill.className = `pill ${connections === null ? "idle" : connected > 0 ? "ok" : "idle"}`
@@ -257,7 +262,7 @@
     if (connections === null) {
       notes.push(`未读取到 Magpie providers:list${connectionsError ? `（${connectionsError}）` : ""}；连接状态显示为“状态未知”，不编造。`)
     } else {
-      notes.push(`已读取 Magpie providers:list（${connections.length} 个 provider）。`)
+      notes.push(`已读取 Magpie providers:list（${ids.filter((id) => connMap.has(id)).length} 个登记 provider）。`)
       const extra = connections.filter((row) => !ids.includes(row.id)).length
       if (extra > 0) notes.push(`另有 ${extra} 个 provider 不在 16 个登记清单内，本页不归并。`)
     }
@@ -401,7 +406,7 @@
       connectionsError = null
     } catch (err) {
       connections = null
-      connectionsError = err && err.message ? err.message : "读取 providers:list 失败"
+      connectionsError = window.magpieProviderList.sanitizeText(err && err.message) || "读取 providers:list 失败"
     }
   }
 

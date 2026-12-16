@@ -15,18 +15,22 @@
 
   const bool = (value) => (typeof value === "boolean" ? value : null)
 
+  function sanitizeText(value) {
+    if (typeof value !== "string") return null
+    return value
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[REDACTED]@")
+      .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+      .replace(/\bsk-[A-Za-z0-9_-]+/gi, "[REDACTED]")
+      .replace(/((?:api[_-]?key|access[_-]?key|token|secret|password|authorization|key)\s*[:=]\s*)[^&\s,;}"']+/gi, "$1[REDACTED]")
+      .trim().slice(0, 160) || null
+  }
+
   function countModels(provider) {
     for (const key of ["models", "modelList", "model_list"]) {
       const value = provider[key]
       if (Array.isArray(value)) return value.length
-      if (isObject(value)) return Object.keys(value).length
-    }
-    for (const key of ["modelCount", "modelsCount", "model_count", "models_count"]) {
-      const value = provider[key]
-      if (typeof value === "number" && Number.isFinite(value) && value >= 0) return Math.floor(value)
-    }
-    if (typeof provider.models === "number" && Number.isFinite(provider.models) && provider.models >= 0) {
-      return Math.floor(provider.models)
+      if (isObject(value) && !Object.hasOwn(value, "error") && Object.values(value).every(isObject)) return Object.keys(value).length
     }
     return null
   }
@@ -37,7 +41,7 @@
     if (!id) return null
     return {
       id,
-      name: text(value.name) || text(value.label),
+      name: sanitizeText(value.name) || sanitizeText(value.label),
       // Only inline images survive: the page CSP allows img-src 'self' data:,
       // so a remote logo URL would silently fail. Keep the monogram instead.
       logo: typeof value.logo === "string" && /^data:image\//i.test(value.logo) ? value.logo : null,
@@ -85,8 +89,10 @@
     }
     if (foundContainer) return
 
-    // Id-keyed map such as { "opencode2api-my": { signedIn: true } }.
+    // Id-keyed maps must contain provider fields, not wrapper/error metadata.
+    const fields = ["id", "providerId", "name", "label", "logo", "signedIn", "signed_in", "on", "enabled", "models", "modelList", "model_list", "modelCount", "modelsCount", "model_count", "models_count"]
     for (const [key, value] of Object.entries(raw)) {
+      if (!isObject(value) || !fields.some((field) => Object.hasOwn(value, field))) continue
       const provider = toProvider(key, value)
       if (provider) pushUnique(rows, provider)
     }
@@ -98,5 +104,5 @@
     return rows
   }
 
-  window.magpieProviderList = { normalizeProviderList }
+  window.magpieProviderList = { normalizeProviderList, sanitizeText }
 })()

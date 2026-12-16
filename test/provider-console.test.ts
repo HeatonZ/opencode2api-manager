@@ -155,7 +155,7 @@ describe("tolerant providers:list parser never invents connection state", () => 
     expect(normalizeProviderList({ providers: [{ id: "a", signedIn: false }] })).toEqual([
       { id: "a", name: null, logo: null, signedIn: false, on: null, modelCount: null },
     ])
-    const mapped = normalizeProviderList({ a: { signedIn: false }, b: { on: true, modelCount: 4 } })
+    const mapped = normalizeProviderList({ a: { signedIn: false }, b: { on: true, models: { first: {}, second: {}, third: {}, fourth: {} } } })
     expect(mapped.map((row) => row.id).sort()).toEqual(["a", "b"])
     expect(mapped.find((row) => row.id === "a")).toMatchObject({ signedIn: false, on: null })
     expect(mapped.find((row) => row.id === "b")).toMatchObject({ signedIn: null, on: true, modelCount: 4 })
@@ -190,10 +190,115 @@ describe("tolerant providers:list parser never invents connection state", () => 
     const { normalizeProviderList } = loadProviderListHelpers()
     const rows = normalizeProviderList([
       { id: "a", signedIn: true },
-      { id: "a", on: true, models: 3 },
+      { id: "a", on: true, models: [{}, {}, {}] },
     ])
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ id: "a", signedIn: true, on: true, modelCount: 3 })
+  })
+})
+
+describe("provider payload regressions", () => {
+  test("metadata maps without provider fields do not become providers", () => {
+    const { normalizeProviderList } = loadProviderListHelpers()
+    expect(normalizeProviderList({ ok: true })).toEqual([])
+    expect(normalizeProviderList({ error: { message: "failed" }, metadata: { total: 16 }, ok: true })).toEqual([])
+    expect(normalizeProviderList({ a: { name: "A" }, b: { signedIn: true } }).map((row) => row.id)).toEqual(["a", "b"])
+  })
+
+  test("model counts accept only arrays or maps of model objects", () => {
+    const { normalizeProviderList } = loadProviderListHelpers()
+    for (const models of [{ error: "failed" }, { error: { message: "failed" } }, { ok: false, message: "failed" }, { a: {}, error: "failed" }, 3, "3"]) {
+      expect(normalizeProviderList([{ id: "a", models }])[0].modelCount).toBeNull()
+    }
+    expect(normalizeProviderList([{ id: "a", modelCount: 7 }])[0].modelCount).toBeNull()
+    expect(normalizeProviderList([{ id: "a", models: { a: {}, b: {} } }])[0].modelCount).toBe(2)
+    expect(normalizeProviderList([{ id: "a", models: {} }])[0].modelCount).toBe(0)
+  })
+})
+
+/** Minimal DOM implementing the operations used by the real classic UI scripts. */
+class RenderNode {
+  children: RenderNode[] = []
+  attributes: Record<string, string> = {}
+  className = ""
+  private content = ""
+  classList = { toggle() {}, add() {}, remove() {} }
+  constructor(private onReplace?: () => void) {}
+  set textContent(value: string) { this.content = value; this.children = [] }
+  get textContent(): string { return this.content + this.children.map((child) => child.textContent).join("") }
+  append(...children: RenderNode[]) { this.children.push(...children) }
+  replaceChildren(...children: RenderNode[]) { this.content = ""; this.children = children; this.onReplace?.() }
+  setAttribute(key: string, value: string) { this.attributes[key] = value }
+  addEventListener() {}
+}
+
+async function renderConsole(raw: unknown, error?: string) {
+  const ids = Array.from({ length: 16 }, (_, i) => `registered-${i}`)
+  const nodes = new Map<string, RenderNode>()
+  let complete!: () => void
+  const rendered = new Promise<void>((resolve) => { complete = resolve })
+  const document = {
+    hidden: false,
+    getElementById(id: string) {
+      if (!nodes.has(id)) nodes.set(id, new RenderNode(id === "audit-list" ? complete : undefined))
+      return nodes.get(id)!
+    },
+    createElement: () => new RenderNode(),
+    createTextNode: (text: string) => { const node = new RenderNode(); node.textContent = text; return node },
+  }
+  const window = {
+    magpie: { read: async () => { if (error) throw new Error(error); return raw } },
+  }
+  new Function("window", providersJs)(window)
+  const state = {
+    providers: { providerIds: ids },
+    instances: ids.map((providerId) => ({ providerId, lastHealth: "unchecked" })),
+    audit: [],
+  }
+  new Function("window", "document", "Node", "fetch", "setInterval", appJs)(
+    window, document, RenderNode, async () => Response.json(state), () => 0,
+  )
+  await rendered
+  return { nodes, ids }
+}
+
+function renderedText(nodes: Map<string, RenderNode>): string {
+  const collect = (node: RenderNode): string => node.textContent + Object.values(node.attributes).join(" ") + node.children.map(collect).join(" ")
+  return [...nodes.values()].map(collect).join(" ")
+}
+
+const credentialText = "failed https://review-user:review-password@host.example Bearer review-bearer-secret sk-review-token-secret api_key=review-key-secret"
+
+describe("real provider console rendering regressions", () => {
+  test("external providers affect only the unregistered count, not the 16 registered connections", async () => {
+    const { nodes } = await renderConsole([
+      { id: "registered-0", signedIn: true },
+      { id: "external-1", signedIn: true, name: "External" },
+      { id: "external-2", signedIn: false },
+    ])
+    expect(nodes.get("providers-pill")!.textContent).toBe("1 / 16 已连接")
+    expect(nodes.get("stats")!.textContent).toContain("连接已确认1 / 16")
+    expect(nodes.get("providers-note")!.textContent).toContain("另有 2 个 provider 不在 16 个登记清单内")
+    expect(nodes.get("providers-list")!.children).toHaveLength(16)
+    expect(nodes.get("providers-list")!.textContent).not.toContain("External")
+  })
+
+  test("provider names cannot leak credentials into text or accessible labels", async () => {
+    const { nodes } = await renderConsole([{ id: "registered-0", name: credentialText }])
+    const text = renderedText(nodes)
+    for (const secret of ["review-user", "review-password", "review-bearer-secret", "sk-review-token-secret", "review-key-secret"]) {
+      expect(text).not.toContain(secret)
+    }
+  })
+
+  test("bridge read errors are sanitized before rendering and keep unknown state", async () => {
+    const { nodes } = await renderConsole(null, credentialText)
+    const text = renderedText(nodes)
+    for (const secret of ["review-user", "review-password", "review-bearer-secret", "sk-review-token-secret", "review-key-secret"]) {
+      expect(text).not.toContain(secret)
+    }
+    expect(nodes.get("providers-pill")!.textContent).toBe("状态未知")
+    expect(nodes.get("providers-note")!.textContent).toContain("未读取到 Magpie providers:list")
   })
 })
 
