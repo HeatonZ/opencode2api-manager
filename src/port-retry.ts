@@ -55,3 +55,24 @@ export async function withPortRetry<T>(
     }
   }
 }
+
+export type SharedServiceStarter<T> = (start: () => T | Promise<T>) => Promise<T>
+
+/**
+ * Builds an idempotent starter: concurrent calls share the first in-flight attempt,
+ * a resolved service is reused by later calls, and a failed attempt is cleared so
+ * the next call can start again with retry.
+ */
+export function startSharedService<T>(opts: PortRetryOptions = {}): SharedServiceStarter<T> {
+  let pending: Promise<T> | null = null
+
+  return (start) => {
+    if (pending) return pending
+    const attempt = withPortRetry(start, opts).catch((err: unknown) => {
+      if (pending === attempt) pending = null
+      throw err
+    })
+    pending = attempt
+    return attempt
+  }
+}

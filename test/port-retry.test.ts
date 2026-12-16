@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { isAddrInUse, withPortRetry } from "../src/port-retry"
+import { isAddrInUse, startSharedService, withPortRetry } from "../src/port-retry"
 
 describe("isAddrInUse", () => {
   test("recognizes EADDRINUSE codes and Bun port-in-use messages", () => {
@@ -115,5 +115,67 @@ describe("withPortRetry", () => {
     expect(calls).toBe(60)
     expect(sleeps).toHaveLength(59)
     expect(new Set(sleeps)).toEqual(new Set([250]))
+  })
+})
+
+describe("startSharedService", () => {
+  test("starts once for concurrent calls and returns the same service", async () => {
+    let calls = 0
+    let settle!: (value: string) => void
+    const pending = new Promise<string>((resolve) => { settle = resolve })
+    const startShared = startSharedService<string>()
+
+    const first = startShared(() => {
+      calls++
+      return pending
+    })
+    const second = startShared(() => {
+      calls++
+      return "unexpected second service"
+    })
+
+    expect(calls).toBe(1)
+    settle("service")
+    expect(await Promise.all([first, second])).toEqual(["service", "service"])
+    expect(calls).toBe(1)
+  })
+
+  test("resets after a failed start so the next call starts again", async () => {
+    let calls = 0
+    const failure = Object.assign(new Error("permission denied"), { code: "EACCES" })
+    const startShared = startSharedService<string>()
+    const error = await startShared(() => {
+      calls++
+      throw failure
+    }).catch((err: unknown) => err)
+
+    expect(error).toBe(failure)
+    expect(calls).toBe(1)
+
+    const result = await startShared(() => {
+      calls++
+      return "service"
+    })
+
+    expect(result).toBe("service")
+    expect(calls).toBe(2)
+  })
+
+  test("reuses an already started service on later calls", async () => {
+    let calls = 0
+    const service = { boundPort: 14327 }
+    const startShared = startSharedService<{ boundPort: number }>()
+    const first = await startShared(() => {
+      calls++
+      return service
+    })
+    const second = await startShared(() => {
+      calls++
+      return { boundPort: 14328 }
+    })
+
+    expect(first).toBe(service)
+    expect(second).toBe(service)
+    expect(calls).toBe(1)
   })
 })

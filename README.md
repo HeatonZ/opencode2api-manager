@@ -101,7 +101,7 @@ RECOVERY_URL=http://127.0.0.1:8090 bun src/server.ts
 - `package.json`：`type: "module"`、`main`/`exports` 指向 `index.ts`；`magpie.name`、`magpie.summary`、`magpie.page`（`file: page/index.html`、`icon: page/icon.svg`、`reads: ["providers:list"]`、`service: {port: 14327, option: "port"}`、`keepAlive: true`）、`magpie.options`。
 - `page/index.html`：先加载 `_magpie/bridge.js`，再加载 `page/boot.js`。
 - `page/boot.js`：读取 `window.magpie.ready`（`lang`/`dark`）、`window.magpie.options.get()`（`port`）和 `window.magpie.service`，跳转到本地服务页面。
-- `index.ts`：导出与示例一致的插件工厂签名，并 `export default { id, server }`；`server` 在 Magpie 调用时通过 `src/port-retry.ts` 启动 `src/server.ts` 的本地服务，端口占用时短暂重试。未注册 provider/auth/config hook。
+- `index.ts`：导出与示例一致的插件工厂签名，并 `export default { id, server }`；`server` 在 Magpie 调用时通过 `src/port-retry.ts` 启动 `src/server.ts` 的本地服务，端口占用时短暂重试；并发调用共享同一次启动尝试，启动失败后下一次调用会重新尝试。未注册 provider/auth/config hook。
 - 本地页面 UI：`ui/index.html` → `ui/providers.js` → `ui/app.js`。`providers.js` 先于 `app.js` 加载，负责解析 `providers:list`。
 
 ## 安全边界
@@ -130,11 +130,11 @@ RECOVERY_URL=http://127.0.0.1:8090 bun src/server.ts
 
 ## 测试
 
-`bun test`：**100 pass / 0 fail**（`test/` 下 10 个文件，893 个 expect 断言）。
+`bun test`：**103 pass / 0 fail**（`test/` 下 10 个文件，903 个 expect 断言）。
 
 `bun run typecheck`：`tsc --noEmit` 通过。
 
-覆盖：端口占用识别与有界重试（假 starter、非端口错误立即失败、原始错误原样抛出、默认 60×250ms）、分类与恢复政策（阈值、非重试、健康清零、互斥、超时、退避、上限、停用、mir 拒绝）、配置/argv 安全校验、SSRF 白名单与真实 HttpProbe 有界正文读取/quota 分类、HTTP 令牌/精确同源 Origin/CSRF/严格 JSON media type/异常响应 CORS、sandbox `Origin: null` 预检与令牌 gating、HTML/静态资源不发 ACAO、CSP `frame-ancestors` 精确来源、UI 相对静态/API 路径、供应商面板静态断言与 `providers:list` 容错解析（数组/容器/map、缺失字段为 `null`、远端 logo 丢弃、重复 ID 合并）、UI 不再出现重启/停用 API 调用、审计隐藏重启/停用事件、演示模式忽略 RECOVERY_URL、recovery 只读语义、JSON 持久化与脱敏、进程重启后旧健康失效、后台巡检启停、源 sites.json 清单核对。
+覆盖：端口占用识别与有界重试（假 starter、非端口错误立即失败、原始错误原样抛出、默认 60×250ms）、共享启动器（并发只调用一次、失败后重置、成功后复用）、分类与恢复政策（阈值、非重试、健康清零、互斥、超时、退避、上限、停用、mir 拒绝）、配置/argv 安全校验、SSRF 白名单与真实 HttpProbe 有界正文读取/quota 分类、HTTP 令牌/精确同源 Origin/CSRF/严格 JSON media type/异常响应 CORS、sandbox `Origin: null` 预检与令牌 gating、HTML/静态资源不发 ACAO、CSP `frame-ancestors` 精确来源、UI 相对静态/API 路径、供应商面板静态断言与 `providers:list` 容错解析（数组/容器/map、缺失字段为 `null`、远端 logo 丢弃、重复 ID 合并）、UI 不再出现重启/停用 API 调用、审计隐藏重启/停用事件、演示模式忽略 RECOVERY_URL、recovery 只读语义、JSON 持久化与脱敏、进程重启后旧健康失效、后台巡检启停、源 sites.json 清单核对。
 
 - `test/provider-console.test.ts`：11 个用例，覆盖 `package.json` 的 `magpie.page.reads = ["providers:list"]`、版本 0.3.1、DOM 不再包含重启/停用控件、`ui/app.js` 只调用 `api/state` 与 `api/check`、`window.magpie.read?.("providers:list")` 接线、容错解析行为与 README 定位。
 - `test/read-only-probe.test.ts`（15 个用例）覆盖 healthUrl 派生、默认 DNS 选择、显式白名单、空白名单关闭、后台巡检、驱动仍 disabled 与 recovery 链路。
