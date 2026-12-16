@@ -51,8 +51,8 @@ function jsonResponse(status: number, data: unknown, extraHeaders: Record<string
   })
 }
 
-function errorResponse(status: number, code: string, message: string): Response {
-  return jsonResponse(status, { ok: false, error: { code, message } })
+function errorResponse(status: number, code: string, message: string, extraHeaders: Record<string, string> = {}): Response {
+  return jsonResponse(status, { ok: false, error: { code, message } }, extraHeaders)
 }
 
 function safeEqual(a: string, b: string): boolean {
@@ -64,6 +64,27 @@ function safeEqual(a: string, b: string): boolean {
 
 function hasOnlyKeys(obj: JsonObject, allowed: string[]): boolean {
   return Object.keys(obj).every((k) => allowed.includes(k))
+}
+
+const API_REQUEST_HEADERS = new Set(["x-manager-token", "content-type"])
+const FRAME_ANCESTORS = "'self' http://wails.localhost"
+
+function isJsonContentType(raw: string | null): boolean {
+  if (!raw) return false
+  const [essence, ...parameters] = raw.split(";")
+  if ((essence || "").trim().toLowerCase() !== "application/json") return false
+  return parameters.every((parameter) =>
+    /^\s*[!#$%&'*+\-.^_`|~0-9A-Za-z]+\s*=\s*(?:"[^"]*"|[!#$%&'*+\-.^_`|~0-9A-Za-z]+)\s*$/.test(parameter),
+  )
+}
+
+function preflightAllowed(req: Request): boolean {
+  const method = (req.headers.get("access-control-request-method") || "").trim().toUpperCase()
+  if (method !== "GET" && method !== "POST") return false
+  const requested = req.headers.get("access-control-request-headers")
+  if (requested === null) return true
+  const names = requested.split(",").map((name) => name.trim().toLowerCase())
+  return names.length > 0 && names.every((name) => name.length > 0 && API_REQUEST_HEADERS.has(name))
 }
 
 function defaultStatePath(mode: "real" | "demo"): string | null {
@@ -119,8 +140,6 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     return o === expected && o === requestUrlOrigin
   }
 
-  const crossSite = (req: Request): boolean => (req.headers.get("sec-fetch-site") || "").toLowerCase() === "cross-site"
-
   const tokenOk = (req: Request): boolean => {
     const supplied = req.headers.get("x-manager-token") || ""
     return supplied.length > 0 && safeEqual(supplied, token)
@@ -161,16 +180,47 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     maxRequestBodySize: MAX_BODY,
     idleTimeout: 60,
     async fetch(req: Request): Promise<Response> {
+      let apiCors: Record<string, string> = {}
       try {
         if (!hostAllowed(req)) return errorResponse(403, "host_not_allowed", "Host 不受信任")
-        if (crossSite(req)) return errorResponse(403, "cross_site_blocked", "拒绝跨站请求")
-        const requestOrigin = req.headers.get("origin")
-        if (requestOrigin && !originAllowed(req, requestOrigin)) return errorResponse(403, "origin_not_allowed", "Origin 不受信任")
         const url = new URL(req.url)
         const pathname = url.pathname.replace(/\/+$/, "") || "/"
         const method = (req.method || "GET").toUpperCase()
+        const requestOrigin = req.headers.get("origin")
+        // Magpie 页面插件把页面放进 sandbox="allow-scripts" 的 iframe（不透明源）：
+        // 页面自己的导航/静态资源与 fetch 都会带 Sec-Fetch-Site: cross-site，
+        // fetch 还会带 Origin: null 并触发 CORS 预检。真实门槛是 X-Manager-Token。
+        const nullOrigin = requestOrigin === "null"
+        const isApi = pathname === "/api" || pathname.startsWith("/api/")
+        // 只有 null Origin 的 API 响应带 CORS；HTML、静态资源与非 null 来源一律不发 ACAO。
+        if (isApi && nullOrigin) apiCors = { "Access-Control-Allow-Origin": "null", "Vary": "Origin" }
 
+        // 预检只对 /api/* 生效；裸 /api 不是可调用的 API 路径，走下面的 403。
+        if (method === "OPTIONS" && pathname.startsWith("/api/")) {
+          if (!nullOrigin && !originAllowed(req, requestOrigin)) {
+            return errorResponse(403, "preflight_blocked", "不提供跨域预检")
+          }
+          if (!preflightAllowed(req)) {
+            return errorResponse(403, "preflight_blocked", "预检请求的方法或请求头不受支持", apiCors)
+          }
+          return new Response(null, {
+            status: 204,
+            headers: {
+              ...(nullOrigin ? { "Access-Control-Allow-Origin": "null" } : {}),
+              "Access-Control-Allow-Methods": "GET, POST",
+              "Access-Control-Allow-Headers": "X-Manager-Token, Content-Type",
+              "Access-Control-Max-Age": "600",
+              "Vary": "Origin",
+              "Cache-Control": "no-store",
+            },
+          })
+        }
         if (method === "OPTIONS") return errorResponse(403, "preflight_blocked", "不提供跨域预检")
+
+        // 非 null Origin 必须精确同源；null Origin 仅用于沙箱页面（HTML/静态响应绝不发 ACAO）
+        if (requestOrigin && !nullOrigin && !originAllowed(req, requestOrigin)) {
+          return errorResponse(403, "origin_not_allowed", "Origin 不受信任")
+        }
 
         if (method === "GET" && pathname === "/healthz") {
           return jsonResponse(200, { ok: true, mode, demo })
@@ -187,7 +237,9 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
               "Cache-Control": "no-store",
               "X-Content-Type-Options": "nosniff",
               "Referrer-Policy": "no-referrer",
-              "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+              // 本机 Magpie 的 Wails 窗口来源为 http://wails.localhost（二进制未使用 wails://localhost）；
+              // 直接本地打开由 'self' 覆盖，不额外泛化 loopback 或其它宿主。
+              "Content-Security-Policy": `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors ${FRAME_ANCESTORS}; base-uri 'none'; form-action 'none'`,
             },
           })
         }
@@ -196,79 +248,79 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         if (method === "GET" && pathname === "/styles.css") return serveUiFile("styles.css", "text/css; charset=utf-8")
         if (method === "GET" && pathname === "/icon.svg") return serveUiFile("icon.svg", "image/svg+xml")
 
-        if (pathname === "/api" || pathname.startsWith("/api/")) {
-          if (!tokenOk(req)) return errorResponse(401, "unauthorized", "缺少或无效的会话令牌")
-          if (method !== "GET" && method !== "POST") return errorResponse(405, "method_not_allowed", "不支持的请求方法")
-          if (method === "GET") {
-            const origin = req.headers.get("origin")
-            if (origin && !originAllowed(req, origin)) return errorResponse(403, "origin_not_allowed", "Origin 不受信任")
-          } else {
-            const origin = req.headers.get("origin")
-            if (!originAllowed(req, origin)) return errorResponse(403, "origin_not_allowed", "需要受信任的同源 Origin")
-            const contentType = (req.headers.get("content-type") || "").toLowerCase()
-            if (!contentType.includes("application/json")) {
-              return errorResponse(415, "unsupported_media_type", "只接受 application/json")
+        if (isApi) {
+          const apiError = (status: number, code: string, message: string) => errorResponse(status, code, message, apiCors)
+          const apiJson = (status: number, data: unknown) => jsonResponse(status, data, apiCors)
+          if (!tokenOk(req)) return apiError(401, "unauthorized", "缺少或无效的会话令牌")
+          if (method !== "GET" && method !== "POST") return apiError(405, "method_not_allowed", "不支持的请求方法")
+          if (method === "POST") {
+            // 同源精确匹配，或沙箱页面的 Origin: null（仍需有效令牌 + JSON）
+            if (!nullOrigin && !originAllowed(req, requestOrigin)) {
+              return apiError(403, "origin_not_allowed", "需要受信任的同源 Origin 或沙箱页面")
+            }
+            if (!isJsonContentType(req.headers.get("content-type"))) {
+              return apiError(415, "unsupported_media_type", "只接受 application/json")
             }
           }
 
           if (method === "GET" && pathname === "/api/state") {
-            return jsonResponse(200, await manager.stateWithRecovery())
+            return apiJson(200, await manager.stateWithRecovery())
           }
           if (method === "GET" && pathname === "/api/recovery") {
-            return jsonResponse(200, await manager.getRecoveryStatus())
+            return apiJson(200, await manager.getRecoveryStatus())
           }
           if (method === "POST" && pathname === "/api/check") {
             const body = await readJson(req)
-            if (!hasOnlyKeys(body, ["id"])) return errorResponse(400, "invalid_body", "只接受 id 字段")
+            if (!hasOnlyKeys(body, ["id"])) return apiError(400, "invalid_body", "只接受 id 字段")
             if (body.id !== undefined) {
-              if (typeof body.id !== "string") return errorResponse(400, "invalid_instance", "id 必须是字符串")
+              if (typeof body.id !== "string") return apiError(400, "invalid_instance", "id 必须是字符串")
               const out = await manager.check(body.id)
-              return jsonResponse(200, { ok: true, result: out.result, state: await manager.stateWithRecovery() })
+              return apiJson(200, { ok: true, result: out.result, state: await manager.stateWithRecovery() })
             }
             const out = await manager.checkAll()
-            return jsonResponse(200, { ok: true, results: out.results, state: await manager.stateWithRecovery() })
+            return apiJson(200, { ok: true, results: out.results, state: await manager.stateWithRecovery() })
           }
           if (method === "POST" && pathname === "/api/restart") {
             const body = await readJson(req)
-            if (!hasOnlyKeys(body, ["id", "confirm", "reason"])) return errorResponse(400, "invalid_body", "只接受 id、confirm、reason 字段")
+            if (!hasOnlyKeys(body, ["id", "confirm", "reason"])) return apiError(400, "invalid_body", "只接受 id、confirm、reason 字段")
             if (typeof body.id !== "string" || typeof body.confirm !== "string") {
-              return errorResponse(400, "invalid_body", "id 和 confirm 必须是字符串")
+              return apiError(400, "invalid_body", "id 和 confirm 必须是字符串")
             }
-            if (body.reason !== undefined && typeof body.reason !== "string") return errorResponse(400, "invalid_body", "reason 必须是字符串")
+            if (body.reason !== undefined && typeof body.reason !== "string") return apiError(400, "invalid_body", "reason 必须是字符串")
             const out = await manager.manualRestart(body.id, { confirm: body.confirm, reason: body.reason as string | undefined })
-            return jsonResponse(200, { ok: true, result: out.result, state: await manager.stateWithRecovery() })
+            return apiJson(200, { ok: true, result: out.result, state: await manager.stateWithRecovery() })
           }
           if (method === "POST" && pathname === "/api/settings/global-auto") {
             const body = await readJson(req)
             if (!hasOnlyKeys(body, ["enabled"]) || typeof body.enabled !== "boolean") {
-              return errorResponse(400, "invalid_body", "只接受布尔 enabled 字段")
+              return apiError(400, "invalid_body", "只接受布尔 enabled 字段")
             }
             manager.setGlobalAuto(body.enabled)
-            return jsonResponse(200, { ok: true, state: await manager.stateWithRecovery() })
+            return apiJson(200, { ok: true, state: await manager.stateWithRecovery() })
           }
           if (method === "POST" && pathname === "/api/settings/instance-auto") {
             const body = await readJson(req)
             if (!hasOnlyKeys(body, ["id", "enabled"]) || typeof body.id !== "string" || typeof body.enabled !== "boolean") {
-              return errorResponse(400, "invalid_body", "需要字符串 id 与布尔 enabled")
+              return apiError(400, "invalid_body", "需要字符串 id 与布尔 enabled")
             }
             manager.setInstanceAuto(body.id, body.enabled)
-            return jsonResponse(200, { ok: true, state: await manager.stateWithRecovery() })
+            return apiJson(200, { ok: true, state: await manager.stateWithRecovery() })
           }
           if (method === "POST" && pathname === "/api/settings/instance-disabled") {
             const body = await readJson(req)
             if (!hasOnlyKeys(body, ["id", "disabled"]) || typeof body.id !== "string" || typeof body.disabled !== "boolean") {
-              return errorResponse(400, "invalid_body", "需要字符串 id 与布尔 disabled")
+              return apiError(400, "invalid_body", "需要字符串 id 与布尔 disabled")
             }
             manager.setInstanceDisabled(body.id, body.disabled)
-            return jsonResponse(200, { ok: true, state: await manager.stateWithRecovery() })
+            return apiJson(200, { ok: true, state: await manager.stateWithRecovery() })
           }
-          return errorResponse(404, "not_found", "未知 API")
+          return apiError(404, "not_found", "未知 API")
         }
 
         return errorResponse(404, "not_found", "页面不存在")
       } catch (err) {
-        if (err instanceof ManagerError) return errorResponse(err.status, err.code, err.message)
-        return errorResponse(500, "internal_error", "服务器内部错误")
+        if (err instanceof ManagerError) return errorResponse(err.status, err.code, err.message, apiCors)
+        return errorResponse(500, "internal_error", "服务器内部错误", apiCors)
       }
     },
   })

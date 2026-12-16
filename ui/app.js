@@ -119,7 +119,7 @@
       const enabled = input.checked
       input.disabled = true
       try {
-        const out = await api("/api/settings/global-auto", { method: "POST", body: { enabled } })
+        const out = await api("api/settings/global-auto", { method: "POST", body: { enabled } })
         state = out.state
         render()
         toast(enabled ? "全局自动重启偏好已开启" : "全局自动重启偏好已关闭")
@@ -142,7 +142,7 @@
     checkAll.onclick = async () => {
       checkAll.disabled = true
       try {
-        const out = await api("/api/check", { method: "POST", body: {} })
+        const out = await api("api/check", { method: "POST", body: {} })
         state = out.state
         render()
         const unchecked = (out.results || []).filter((r) => r.result && r.result.status === "unchecked").length
@@ -251,7 +251,7 @@
         const enabled = e.target.checked
         e.target.disabled = true
         try {
-          const out = await api("/api/settings/instance-auto", { method: "POST", body: { id: inst.id, enabled } })
+          const out = await api("api/settings/instance-auto", { method: "POST", body: { id: inst.id, enabled } })
           state = out.state
           render()
           toast(`${inst.id} 自动重启偏好已${enabled ? "开启" : "关闭"}`)
@@ -270,7 +270,7 @@
         const disabled = e.target.checked
         e.target.disabled = true
         try {
-          const out = await api("/api/settings/instance-disabled", { method: "POST", body: { id: inst.id, disabled } })
+          const out = await api("api/settings/instance-disabled", { method: "POST", body: { id: inst.id, disabled } })
           state = out.state
           render()
           toast(disabled ? `${inst.id} 已人工停用，自动重启不会复活它` : `${inst.id} 已重新启用`)
@@ -287,7 +287,7 @@
       onclick: async (e) => {
         e.target.disabled = true
         try {
-          const out = await api("/api/check", { method: "POST", body: { id: inst.id } })
+          const out = await api("api/check", { method: "POST", body: { id: inst.id } })
           state = out.state
           render()
           if (out.result && out.result.reason === "not_connected") toast(`${inst.id} 未连接，未检查`, false)
@@ -424,7 +424,7 @@
     const btn = $("confirm-restart-btn")
     btn.disabled = true
     try {
-      const out = await api("/api/restart", { method: "POST", body: { id, confirm, reason: reason || undefined } })
+      const out = await api("api/restart", { method: "POST", body: { id, confirm, reason: reason || undefined } })
       state = out.state
       closeModal()
       render()
@@ -437,7 +437,7 @@
 
   async function load() {
     try {
-      const data = await api("/api/state")
+      const data = await api("api/state")
       state = data
       render()
     } catch (err) {
