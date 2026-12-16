@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>opencode2api 实例管理</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script>window.__MANAGER_TOKEN__ = __MANAGER_TOKEN_JSON__;</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img class="brand-icon" src="/icon.svg" alt="" width="32" height="32">
+        <div>
+          <h1>opencode2api 实例管理</h1>
+          <p class="subtitle">巡检 · 安全恢复 · 审计</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="mode-pill" class="pill">加载中</span>
+        <button id="refresh-btn" class="btn ghost" type="button">刷新</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <section id="banner" class="banner" aria-live="polite"></section>
+
+    <section class="overview" aria-label="总览">
+      <div id="stats" class="stats"></div>
+      <div class="card global-card">
+        <div class="card-head">
+          <div>
+            <h2>全局控制</h2>
+            <p class="muted">默认全部关闭；真实模式远端控制未启用，不会执行任何远端命令。</p>
+          </div>
+        </div>
+        <div class="control-row">
+          <label class="switch-row" for="global-auto">
+            <span>
+              <strong>全局自动重启</strong>
+              <small class="muted">连续 3 次可重试故障才考虑重启；401/403/429/配额不重启</small>
+            </span>
+            <input id="global-auto" type="checkbox" role="switch">
+          </label>
+          <button id="check-all-btn" class="btn primary" type="button">检查全部</button>
+        </div>
+        <div id="driver-note" class="note"></div>
+      </div>
+    </section>
+
+    <section class="grid two" aria-label="只读信息">
+      <article id="recovery-card" class="card"></article>
+      <article id="providers-card" class="card"></article>
+    </section>
+
+    <section id="groups" aria-label="16 个历史实例"></section>
+
+    <section id="audit-card" class="card" aria-label="审计日志">
+      <div class="card-head">
+        <div>
+          <h2>审计日志</h2>
+          <p class="muted">仅记录管理动作与检查结果；日志已脱敏，不含凭据。</p>
+        </div>
+      </div>
+      <div id="audit-list" class="audit-list"></div>
+    </section>
+  </main>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-backdrop" data-close-modal></div>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <h2 id="modal-title">确认手动重启</h2>
+        <button id="modal-close" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <form id="restart-form" class="modal-form">
+        <label for="confirm-input">输入实例 ID 以确认</label>
+        <input id="confirm-input" name="confirm" type="text" autocomplete="off" spellcheck="false" placeholder="例如 my-1">
+        <label for="reason-input">原因（可选，最多 200 字符）</label>
+        <input id="reason-input" name="reason" type="text" maxlength="200" autocomplete="off" placeholder="例如：人工确认无响应">
+        <div class="modal-actions">
+          <button id="modal-cancel" class="btn ghost" type="button">取消</button>
+          <button id="confirm-restart-btn" class="btn danger" type="submit" disabled>确认重启</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="opencode2api manager">
+  <rect x="4" y="4" width="92" height="92" rx="22" fill="#0f2b33"/>
+  <rect x="20" y="24" width="60" height="38" rx="7" fill="none" stroke="#7bd4de" stroke-width="5"/>
+  <path d="M32 76h36M50 62v14" fill="none" stroke="#d9f3f6" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="34" cy="42" r="4" fill="#6fd39b"/>
+  <circle cx="48" cy="42" r="4" fill="#f0bd63"/>
+  <circle cx="62" cy="42" r="4" fill="#7bd4de"/>
+  <path d="M34 51h32" stroke="#7bd4de" stroke-width="4" stroke-linecap="round"/>
+</svg>
