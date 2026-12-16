@@ -1,6 +1,6 @@
 {
   "name": "opencode2api-manager",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Magpie local page plugin: unified read-only view of 16 opencode2api provider connections and historical instance health; never takes over providers or performs remote control.",
   "type": "module",
