@@ -28,7 +28,7 @@ function loadProviderListHelpers() {
 
 describe("package manifest declares the read-only provider listing", () => {
   test("version and summary describe the unified read-only console", () => {
-    expect(pkg.version).toBe("0.5.0")
+    expect(pkg.version).toBe("0.5.1")
     expect(pkg.magpie.summary.zh).toBe("Magpie 只登记一个 opencode2api 供应商，16 个实例在插件页集中配置并聚合路由，附带只读健康总览")
     expect(pkg.magpie.page.reads).toEqual(["providers:list"])
   })
@@ -333,7 +333,7 @@ describe("real provider console rendering regressions", () => {
 
 describe("README documents the provider configuration positioning", () => {
   test("version, bridge read and the no-forwarding boundary are stated", () => {
-    expect(readme).toContain("0.5.0")
+    expect(readme).toContain("0.5.1")
     expect(readme).toContain("更新切换时的端口重试")
     expect(readme).toContain("15 秒")
     expect(readme).toContain("providers:list")
@@ -358,6 +358,6 @@ describe("README documents the provider configuration positioning", () => {
     expect(readme).toContain("不转发")
     expect(readme).toContain("尚未发布")
     expect(readme).not.toContain("合并发布")
-    expect(readme).toContain("版本 **0.5.0**")
+    expect(readme).toContain("版本 **0.5.1**")
   })
 })

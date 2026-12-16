@@ -1,6 +1,6 @@
 {
   "name": "opencode2api-manager",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "Magpie plugin: one aggregated opencode2api provider backed by 16 centrally configured instances, plus a read-only health overview.",
   "type": "module",
