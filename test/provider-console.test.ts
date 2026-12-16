@@ -421,7 +421,7 @@ describe("README documents the provider configuration positioning", () => {
       "分别登录",
       "未部署",
       "未做真实宿主验收",
-      "172 pass / 0 fail",
+      "179 pass / 0 fail",
     ]) expect(readme).toContain(fragment)
     expect(readme).not.toMatch(/已经部署|已部署到/)
     // The old broken migration command and the removed account-count setting must be gone.
