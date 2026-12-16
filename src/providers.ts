@@ -109,10 +109,16 @@ export function isFreeModel(model: { id?: unknown; cost?: unknown } | null | und
   if (/(^|[^a-z])big[-\s]?pickle([^a-z]|$)/i.test(id)) return true
   const cost = model?.cost
   if (cost == null) return true
-  if (typeof cost !== "object" || Array.isArray(cost)) return true
-  return Object.values(cost as Record<string, unknown>).every(
-    (v) => v == null || v === "" || Number(v) === 0,
-  )
+  if (typeof cost !== "object" || Array.isArray(cost)) return false
+  return Object.values(cost as Record<string, unknown>).every((price) => {
+    if (price === null || price === "") return true
+    if (typeof price === "number") return Number.isFinite(price) && price === 0
+    if (typeof price === "string") {
+      const value = price.trim()
+      return value !== "" && NUMBER.test(value) && Number(value) === 0
+    }
+    return false
+  })
 }
 
 export function capRetryHeaders(response: Response, now = Date.now()): Response {
@@ -228,14 +234,15 @@ export function siteHooks(site: Site): SiteHooks {
         }
         const catalog = (await res.json()) as { data?: unknown }
         if (!Array.isArray(catalog?.data)) throw new Error("Model discovery returned no data array")
-        const models: Record<string, ProviderModel> = {}
+        const models: Record<string, ProviderModel> = Object.create(null)
         for (const rawModel of catalog.data) {
           const model = rawModel as { id?: unknown; name?: unknown; cost?: unknown } & Record<string, unknown>
           if (!model || typeof model.id !== "string" || !model.id.trim()) {
             throw new Error("Model discovery returned an invalid model ID")
           }
           if (!isFreeModel(model)) continue
-          const known = provider?.models?.[model.id] ?? {}
+          const existing = provider?.models
+          const known = existing && Object.hasOwn(existing, model.id) ? existing[model.id] ?? {} : {}
           const metadata: Record<string, unknown> = {}
           for (const field of ["reasoning", "limit", "capabilities"]) {
             if (field === "reasoning") {

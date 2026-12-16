@@ -320,4 +320,17 @@ describe("README documents the provider configuration positioning", () => {
     expect(readme).toContain("/api/restart")
     expect(readme).toContain("disabled")
   })
+
+  test("README states the real provider plugins, options.sites scope and health-page boundary", () => {
+    expect(readme).toContain("是供应商插件")
+    expect(readme).not.toContain("不是供应商插件")
+    expect(readme).toContain("options.sites")
+    expect(readme).toContain("示例地址")
+    expect(readme).toContain("健康页范围")
+    expect(readme).toContain("不检查、不验证、不探测")
+    expect(readme).toContain("Use for")
+    expect(readme).toContain("尚未发布")
+    expect(readme).not.toContain("合并发布")
+    expect(readme).not.toContain("0.3.1")
+  })
 })
