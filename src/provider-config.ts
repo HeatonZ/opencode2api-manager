@@ -81,7 +81,7 @@ export interface RedactedProviderConfig {
   endpoint: string
   enabled: boolean
   hasKey: boolean
-  /** 仅后 4 位；没有 key 时为空串。 */
+  /** key 长度 > 8 时仅后 4 位；≤ 8 时只给掩码；没有 key 时为空串。 */
   keyHint: string
 }
 
@@ -112,9 +112,13 @@ export function normalizeEndpoint(raw: unknown): string {
   return url.href.replace(/\/$/, "")
 }
 
+/**
+ * 只回显后 4 位；key 长度 ≤ 8 时后 4 位就是大半个 key，因此只返回掩码本身。
+ */
 export function keyHintOf(apiKey: string): string {
   const key = apiKey.trim()
-  return key ? `••••${key.slice(-4)}` : ""
+  if (!key) return ""
+  return key.length > 8 ? `••••${key.slice(-4)}` : "••••"
 }
 
 export function redactProviderConfig(entry: ProviderConfigEntry): RedactedProviderConfig {

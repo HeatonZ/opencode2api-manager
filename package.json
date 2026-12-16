@@ -32,7 +32,6 @@
     "typescript": "^5.8.3"
   },
   "magpie": {
-    "maxAccounts": 16,
     "name": "opencode2api 管理",
     "summary": {
       "en": "One opencode2api provider with 16 independently signed-in or disabled instance accounts; real credentials stay in the plugin page.",

@@ -56,16 +56,17 @@
         <span id="provider-config-pill" class="pill">加载中</span>
       </div>
       <div id="account-guide" class="note">
-        <strong>一个供应商，16 个账号。Magpie 账号 key 填「实例ID:本地标识」，如 <code>my-1:local</code> 或 <code>mir-1:local</code>。</strong>
-        <p>账号名建议使用实例 ID（my-1..my-4、oracle-1/2、nas-1/2、mir-1..mir-8），可分别登录或停用。账号 key 不是上游 API key；真实 API key 只在本页配置，已保存的完整凭据不会回显。</p>
-        <p>迁移旧占位账号：先执行 <code>magpie plugin logout opencode2api</code>，再为 16 个实例分别执行登录，例如 <code>printf &#39;my-1:local\n&#39; | magpie plugin login opencode2api --account my-1</code>（其余实例替换两处 my-1）。旧 <code>local</code> 聚合模式仅为兼容，不推荐；本页不会自动修改 Magpie 登录状态。</p>
+        <strong>一个供应商，多个账号。Magpie 登录时先填「实例 ID（如 my-1）」，本地占位 key 固定填 <code>local</code>。</strong>
+        <p>实例 ID 只接受本插件的 16 个实例（my-1..my-4、oracle-1/2、nas-1/2、mir-1..mir-8），会存进 Magpie 账号元数据并作为账号显示名，可分别登录或停用。本地占位 key 不是上游 API key；真实 API key 只在本页配置，已保存的完整凭据不会回显。</p>
+        <p>多账号靠 provider 声明的 <code>auth.single: false</code> + 多次登录创建，没有账号数量上限设置。无法识别的账号（拼错的实例 ID、空的实例 ID）会被拒绝，不会访问 16 个实例；仅旧的 <code>local</code> 占位账号仍走聚合兼容路径，不推荐。</p>
+        <p>迁移旧占位账号：先执行 <code>magpie plugin logout opencode2api</code>（清掉旧的 <code>local</code> 账号），再为 16 个实例分别登录，例如 <code>printf &#39;my-1\nlocal\n&#39; | magpie plugin login opencode2api --no-open</code>（第一行是实例 ID，第二行是本地占位 key；其余实例替换 my-1）。<code>--account</code> 是重登已有账号，不是新建账号；新建账号直接 login 即可。本页不会自动修改 Magpie 登录状态。</p>
       </div>
       <p id="provider-config-note" class="note"></p>
       <p id="provider-config-demo" class="note"></p>
       <p id="provider-config-problems" class="note"></p>
       <div id="provider-config-list" class="config-list"></div>
       <div class="control-row">
-        <p class="note">Magpie 登录只填实例账号标识，不要填真实 API key。输入框留空保留本页已保存的真实凭据；勾选清空 key 才会清除。</p>
+        <p class="note">Magpie 登录只填实例 ID 和本地占位 key <code>local</code>，不要填真实 API key。输入框留空保留本页已保存的真实凭据；勾选清空 key 才会清除。</p>
         <button id="provider-config-save" class="btn primary" type="button">保存聚合配置</button>
       </div>
     </section>

@@ -1,11 +1,12 @@
 /**
  * 单个 Magpie 账号（一个实例）的模型发现和请求传输。
- * 账号 key 只选实例；上游凭据每次从集中配置读取，不进入账号 key 或响应。
+ * 账号身份只选实例（见 providers.ts 的 parseAccount）；上游凭据每次从集中配置读取，
+ * 不进入账号元数据、账号 key 或响应。
  */
 import { parseCatalog, type AggregateProviderContext } from "./aggregate-provider"
 import type { ProviderConfigEntry } from "./provider-config"
 import {
-  capRetryHeaders,
+  redactUpstreamError,
   sanitizeUpstreamHeaders,
   type FetchLike,
   type ProviderModel,
@@ -104,19 +105,9 @@ export function createAccountProvider(ctx: AggregateProviderContext): AccountPro
       } catch {
         throw new AccountFailure(ACCOUNT_REQUEST_ERROR)
       }
-      const capped = capRetryHeaders(response)
-      if (capped.ok) return capped
       // Upstream errors may echo submitted credentials in either body or headers.
-      const safeHeaders = new Headers({ "content-type": "application/json" })
-      for (const header of ["retry-after", "retry-after-ms"]) {
-        const value = capped.headers.get(header)
-        if (value) safeHeaders.set(header, value)
-      }
-      await discard(capped)
-      return Response.json({ error: { message: ACCOUNT_REQUEST_ERROR, type: "upstream_error" } }, {
-        status: capped.status,
-        headers: safeHeaders,
-      })
+      if (response.ok) return response
+      return redactUpstreamError(response, ACCOUNT_REQUEST_ERROR)
     }
   }
 
