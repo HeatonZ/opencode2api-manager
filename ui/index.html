@@ -17,7 +17,7 @@
         <img class="brand-icon" src="icon.svg" alt="" width="32" height="32">
         <div>
           <h1>opencode2api 供应商连接</h1>
-          <p class="subtitle">统一查看 · 16 个可配置供应商 · 只读健康</p>
+          <p class="subtitle">1 个 Magpie 供应商 · 16 个实例集中配置 · 只读健康</p>
         </div>
       </div>
       <div class="topbar-actions">
@@ -36,22 +36,40 @@
         <div class="card-head">
           <div>
             <h2>只读巡检</h2>
-            <p class="muted">健康检查只读匿名 /healthz；不共用 key、不转发请求、不执行任何远端控制。</p>
+            <p class="muted">健康检查只读匿名 /healthz；不共用 key、不执行任何远端控制。实例配置在下方「聚合供应商配置」里维护。</p>
           </div>
         </div>
         <div class="control-row">
-          <p id="readonly-note" class="note">供应商连接来自本机 Magpie 的 <code>providers:list</code>，读取失败或字段缺失时显示“状态未知”。</p>
+          <p id="readonly-note" class="note">聚合供应商连接状态来自本机 Magpie 的 <code>providers:list</code>，读取失败或字段缺失时显示“状态未知”。</p>
           <button id="check-all-btn" class="btn primary" type="button">检查全部</button>
         </div>
         <div id="driver-note" class="note"></div>
       </div>
     </section>
 
+    <section id="provider-config-section" class="card" aria-label="聚合供应商配置">
+      <div class="card-head">
+        <div>
+          <h2>聚合供应商配置 · 16 个实例</h2>
+          <p class="muted">Magpie 的供应商列表里只有一个 <code>opencode2api</code>。这 16 个实例的 endpoint 与各自 API key 只在本页维护：请求按模型路由到实例，每个实例只用自己的 key，失败或 429 时自动换下一个。</p>
+        </div>
+        <span id="provider-config-pill" class="pill">加载中</span>
+      </div>
+      <p id="provider-config-note" class="note"></p>
+      <p id="provider-config-demo" class="note"></p>
+      <p id="provider-config-problems" class="note"></p>
+      <div id="provider-config-list" class="config-list"></div>
+      <div class="control-row">
+        <p class="note">在 Magpie 的 <code>opencode2api</code> 供应商登录界面填任意非空“本地访问 key”即可；那只是本地占位，绝不会发往任何上游。页面不会显示已保存的完整 key。</p>
+        <button id="provider-config-save" class="btn primary" type="button">保存聚合配置</button>
+      </div>
+    </section>
+
     <section id="providers-section" class="card" aria-label="供应商连接">
       <div class="card-head">
         <div>
-          <h2>供应商连接 · 16 个</h2>
-          <p class="muted">按历史清单的 16 个 providerId 归并 Magpie 连接状态与模型数，并与实例健康并排显示。</p>
+          <h2>Magpie 供应商连接</h2>
+          <p class="muted">Magpie 中只登记 1 个供应商 <code>opencode2api</code>；这里把它的连接状态与 16 个实例的健康并排显示。</p>
         </div>
         <span id="providers-pill" class="pill">加载中</span>
       </div>

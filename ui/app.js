@@ -11,6 +11,9 @@
   let state = null
   let connections = null
   let connectionsError = null
+  let providerConfig = null
+  let providerConfigError = null
+  let configRows = []
   let toastTimer = null
 
   const $ = (id) => document.getElementById(id)
@@ -229,13 +232,13 @@
         el("div", { class: "provider-title" },
           el("strong", { text: title }),
           el("span", { class: "instance-id", text: providerId }),
-          el("span", { class: "endpoint", text: inst ? inst.endpoint : "历史实例地址未知" }),
+          el("span", { class: "endpoint", text: inst ? inst.endpoint : (providerId === "opencode2api" ? "本地聚合入口（路由到 16 个实例）" : "历史实例地址未知") }),
         ),
       ),
       el("div", { class: "provider-badges" },
         connectionBadge(conn),
         enabledBadge(conn),
-        inst ? badge(`实例 ${inst.label}`, "idle") : badge("实例状态未知", "idle"),
+        inst ? badge(`实例 ${inst.label}`, "idle") : (providerId === "opencode2api" ? badge("16 个实例在下方配置", "idle") : badge("实例状态未知", "idle")),
       ),
       el("div", { class: "provider-metrics" },
         el("div", {}, el("span", { class: "metric-label", text: "模型数" }), el("span", { class: "metric-value", text: modelText(conn) })),
@@ -262,11 +265,11 @@
     if (connections === null) {
       notes.push(`未读取到 Magpie providers:list${connectionsError ? `（${connectionsError}）` : ""}；连接状态显示为“状态未知”，不编造。`)
     } else {
-      notes.push(`已读取 Magpie providers:list（${ids.filter((id) => connMap.has(id)).length} 个登记 provider）。`)
+      notes.push(`已读取 Magpie providers:list（登记 provider：${ids.join("、")}）。`)
       const extra = connections.filter((row) => !ids.includes(row.id)).length
-      if (extra > 0) notes.push(`另有 ${extra} 个 provider 不在 16 个登记清单内，本页不归并。`)
+      if (extra > 0) notes.push(`另有 ${extra} 个 provider 不在登记清单内，本页不归并。`)
     }
-    notes.push("本页只读展示；16 个供应商在 Magpie 供应商设置中分别配置与登录，本页不转发请求。")
+    notes.push("Magpie 中只登记一个 opencode2api 供应商；16 个实例的地址与 key 在「聚合供应商配置」中维护，由插件按模型路由，各实例只用自己的 key。")
     note.textContent = notes.join(" ")
 
     if (!ids.length) {
@@ -276,6 +279,144 @@
     list.replaceChildren(...ids.map((providerId) =>
       renderProvider(providerId, instMap.get(providerId), connMap.get(providerId))
     ))
+  }
+
+  function setConfigRow(id, key, value) {
+    const row = configRows.find((r) => r.id === id)
+    if (row) row[key] = value
+  }
+
+  function renderProviderConfig() {
+    const pill = $("provider-config-pill")
+    const note = $("provider-config-note")
+    const demoNote = $("provider-config-demo")
+    const problems = $("provider-config-problems")
+    const list = $("provider-config-list")
+    const save = $("provider-config-save")
+    if (!pill) return
+    if (!providerConfig) {
+      pill.textContent = "状态未知"
+      pill.className = "pill idle"
+      note.textContent = providerConfigError
+        ? `读取聚合供应商配置失败：${providerConfigError}`
+        : "正在读取聚合供应商配置…"
+      demoNote.textContent = ""
+      problems.textContent = ""
+      if (list) list.replaceChildren(el("p", { class: "empty", text: "暂无配置。" }))
+      if (save) save.disabled = true
+      return
+    }
+    pill.textContent = `${configRows.filter((r) => r.enabled && r.hasKey).length} / ${configRows.length} 可用`
+    pill.className = `pill ${configRows.some((r) => r.enabled && r.hasKey) ? "ok" : "idle"}`
+    note.textContent = providerConfig.persistent
+      ? "配置保存在插件数据目录的 provider-config.json（仅本机可读）；页面只显示 key 是否已保存，不回显完整 key。"
+      : "演示模式：配置只保存在内存，不读取真实 provider-config.json。"
+    demoNote.textContent = providerConfig.demo ? "演示配置不会用于真实请求。" : ""
+    const listProblems = providerConfig.problems || []
+    problems.textContent = listProblems.length ? `已忽略的配置问题：${listProblems.join("；")}` : ""
+    if (!configRows.length) {
+      list.replaceChildren(el("p", { class: "empty", text: "暂无实例配置。" }))
+      save.disabled = true
+      return
+    }
+    save.disabled = false
+    list.replaceChildren(...configRows.map((row) => {
+      const endpointInput = el("input", {
+        class: "config-input",
+        type: "url",
+        value: row.endpoint,
+        "aria-label": `${row.id} endpoint`,
+        oninput: (e) => setConfigRow(row.id, "endpoint", e.target.value),
+      })
+      const keyInput = el("input", {
+        class: "config-input",
+        type: "password",
+        value: "",
+        autocomplete: "off",
+        placeholder: row.hasKey ? `已保存 ${row.keyHint}，留空不变` : "未设置 API key",
+        "aria-label": `${row.id} API key`,
+        oninput: (e) => setConfigRow(row.id, "apiKey", e.target.value),
+      })
+      const enabledBox = el("input", {
+        type: "checkbox",
+        checked: row.enabled,
+        "aria-label": `${row.id} 启用`,
+        onchange: (e) => setConfigRow(row.id, "enabled", e.target.checked),
+      })
+      const clearBox = el("input", {
+        type: "checkbox",
+        checked: row.clearKey,
+        disabled: !row.hasKey,
+        "aria-label": `${row.id} 清空已保存 key`,
+        onchange: (e) => setConfigRow(row.id, "clearKey", e.target.checked),
+      })
+      return el("div", { class: "config-row" },
+        el("div", { class: "config-id" },
+          el("strong", { text: row.id }),
+          el("span", { class: "muted", text: row.providerId }),
+        ),
+        endpointInput,
+        keyInput,
+        el("label", { class: "config-check" }, enabledBox, el("span", { text: "启用" })),
+        el("label", { class: "config-check" }, clearBox, el("span", { text: "清空 key" })),
+      )
+    }))
+  }
+
+  async function loadProviderConfig() {
+    try {
+      const data = await api("api/provider-config")
+      providerConfig = data
+      providerConfigError = null
+      configRows = (data.configs || []).map((row) => ({
+        id: row.id,
+        providerId: row.providerId,
+        endpoint: row.endpoint,
+        enabled: Boolean(row.enabled),
+        hasKey: Boolean(row.hasKey),
+        keyHint: row.keyHint || "",
+        apiKey: "",
+        clearKey: false,
+      }))
+    } catch (err) {
+      providerConfig = null
+      providerConfigError = err.message
+      configRows = []
+    }
+    renderProviderConfig()
+  }
+
+  async function saveProviderConfig() {
+    const save = $("provider-config-save")
+    if (save) save.disabled = true
+    try {
+      const configs = configRows.map((row) => {
+        const patch = { id: row.id, endpoint: row.endpoint, enabled: row.enabled }
+        const key = row.apiKey.trim()
+        if (row.clearKey) patch.clearKey = true
+        else if (key) patch.apiKey = key
+        return patch
+      })
+      const data = await api("api/provider-config", { method: "POST", body: { configs } })
+      providerConfig = data
+      providerConfigError = null
+      configRows = (data.configs || []).map((row) => ({
+        id: row.id,
+        providerId: row.providerId,
+        endpoint: row.endpoint,
+        enabled: Boolean(row.enabled),
+        hasKey: Boolean(row.hasKey),
+        keyHint: row.keyHint || "",
+        apiKey: "",
+        clearKey: false,
+      }))
+      renderProviderConfig()
+      toast("聚合供应商配置已保存")
+      loadConnections().then(renderProviders)
+    } catch (err) {
+      toast(err.message, true)
+      if (save) save.disabled = false
+    }
   }
 
   function renderGroups() {
@@ -381,6 +522,7 @@
     renderBanner()
     renderStats()
     renderReadOnly()
+    renderProviderConfig()
     renderProviders()
     renderRecovery()
     renderGroups()
@@ -422,12 +564,13 @@
       return
     }
     state = data
-    await loadConnections()
+    await Promise.all([loadConnections(), loadProviderConfig()])
     render()
   }
 
   function init() {
     $("refresh-btn").onclick = () => load()
+    $("provider-config-save").onclick = () => saveProviderConfig()
     load()
     setInterval(() => { if (!document.hidden) load() }, 30000)
   }

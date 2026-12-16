@@ -9,6 +9,13 @@ import { DemoProbe, HttpProbe, UnconnectedProbe, type Probe } from "./checker"
 import { DemoRemoteDriver, DisabledRemoteDriver } from "./driver"
 import { RecoveryClient } from "./recovery"
 import { getInstance, REGISTRY } from "./registry"
+import {
+  ProviderConfigError,
+  ProviderConfigStore,
+  sharedProviderConfigStore,
+} from "./provider-config"
+import { sharedAggregateProvider } from "./providers"
+import type { AggregateProvider } from "./aggregate-provider"
 import type { RemoteDriver, RecoveryPolicyConfig } from "./policy"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -33,6 +40,10 @@ export interface StartOptions {
   fetchImpl?: typeof fetch
   policyConfig?: Partial<RecoveryPolicyConfig>
   inspectionIntervalMs?: number
+  /** 聚合供应商配置存储；真实模式默认读取 data/provider-config.json，演示模式只用内存。 */
+  providerConfig?: ProviderConfigStore
+  /** 配置保存后需要失效模型缓存的聚合器；默认是进程内共享的那个。 */
+  aggregate?: AggregateProvider
 }
 
 export interface RunningServer {
@@ -144,6 +155,10 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const token = opts.token ?? crypto.randomBytes(32).toString("hex")
   const now = opts.now ?? (() => Date.now())
   const store = new ManagerStore({ path: opts.storePath === undefined ? defaultStatePath(mode) : opts.storePath, now })
+  // 演示模式用内存配置，绝不读取真实 provider-config.json（其中含实例 API key）。
+  const providerConfig = opts.providerConfig
+    ?? (demo ? new ProviderConfigStore({ path: null }) : sharedProviderConfigStore())
+  const aggregate = opts.aggregate ?? sharedAggregateProvider()
   const driver = opts.driver ?? (demo ? new DemoRemoteDriver() : new DisabledRemoteDriver())
   const probeAllowIds = demo
     ? []
@@ -323,6 +338,41 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
 
           if (method === "GET" && pathname === "/api/state") {
             return apiJson(200, await manager.stateWithRecovery())
+          }
+          if (method === "GET" && pathname === "/api/provider-config") {
+            // 只返回脱敏视图：id/providerId/endpoint/enabled/hasKey/keyHint（后 4 位）。
+            return apiJson(200, {
+              ok: true,
+              providerId: "opencode2api",
+              demo,
+              persistent: providerConfig.persistent,
+              configs: providerConfig.redacted(),
+              problems: providerConfig.problems(),
+            })
+          }
+          if (method === "POST" && pathname === "/api/provider-config") {
+            const body = await readJson(req)
+            if (!hasOnlyKeys(body, ["configs"])) return apiError(400, "invalid_body", "只接受 configs 字段")
+            try {
+              const configs = providerConfig.applyPatch(body.configs)
+              aggregate.invalidate()
+              return apiJson(200, {
+                ok: true,
+                providerId: "opencode2api",
+                demo,
+                persistent: providerConfig.persistent,
+                configs,
+                problems: providerConfig.problems(),
+              })
+            } catch (err) {
+              if (err instanceof ProviderConfigError) {
+                return apiError(400, "invalid_provider_config", err.message)
+              }
+              if (err instanceof Error && err.message === "provider_config_write_failed") {
+                return apiError(500, "provider_config_write_failed", "配置文件写入失败")
+              }
+              throw err
+            }
           }
           if (method === "GET" && pathname === "/api/recovery") {
             return apiJson(200, await manager.getRecoveryStatus())
