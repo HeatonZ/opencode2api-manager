@@ -29,6 +29,8 @@ const MONTHS: Record<string, number> = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4,
 
 /** 冷却/重试头的绝对上限：1 小时。 */
 export const MAX_RETRY_AFTER_MS = 3_600_000
+/** 上游未给出可用重试时间时明确写给 Magpie 的默认值：5 分钟。 */
+export const DEFAULT_RETRY_AFTER_MS = 300_000
 
 function validObsoleteDate(value: string, timestamp: number): boolean {
   if (!Number.isFinite(timestamp)) return false
@@ -76,11 +78,54 @@ export function parseRetryAfterMs(headers: Headers, now = Date.now()): number | 
   return null
 }
 
+function setDefaultRetryHeaders(headers: Headers): void {
+  headers.set("retry-after", String(DEFAULT_RETRY_AFTER_MS / 1000))
+  headers.set("retry-after-ms", String(DEFAULT_RETRY_AFTER_MS))
+}
+
+/** 按既有规则封顶重试头；返回是否改动过 header。 */
+function capRetryHeaderValues(headers: Headers, now: number): boolean {
+  let changed = false
+  for (const [header, cap] of [["retry-after", 3600], ["retry-after-ms", 3600000]] as const) {
+    const raw = headers.get(header)
+    if (raw === null) continue
+    const value = raw.trim()
+    if (NUMBER.test(value)) {
+      const n = Number(value)
+      if (!Number.isFinite(n)) {
+        headers.delete(header)
+        changed = true
+      } else if (n > cap) {
+        headers.set(header, String(cap))
+        changed = true
+      }
+    } else if (header === "retry-after" && (HTTP_DATE.test(value) || OBS_DATE.test(value))) {
+      const timestamp = Date.parse(value.endsWith("GMT") ? value : `${value} GMT`)
+      const calendarValid = HTTP_DATE.test(value)
+        ? new Date(timestamp).toUTCString() === value
+        : OBS_DATE.test(value) && validObsoleteDate(value, timestamp)
+      if (Number.isFinite(timestamp) && calendarValid && timestamp - now > cap * 1000) {
+        headers.set(header, new Date(now + cap * 1000).toUTCString())
+        changed = true
+      }
+    }
+  }
+  return changed
+}
+
+function isValidRetryHeader(header: string, raw: string | null, now: number): raw is string {
+  if (raw === null) return false
+  const value = raw.trim()
+  // 溢出成 Infinity 的数值不是合法重试时长，不能复制给 Magpie。
+  if (NUMBER.test(value) && !Number.isFinite(Number(value))) return false
+  const singleHeader = new Headers()
+  singleHeader.set(header, value)
+  return parseRetryAfterMs(singleHeader, now) !== null
+}
+
+/** 只把网关错误转换为限流响应，保留上游头，由 capRetryHeaders 继续统一封顶。 */
 function asRateLimit(response: Response): Response {
-  const headers = new Headers(response.headers)
-  headers.set("retry-after", "3600")
-  headers.set("retry-after-ms", "3600000")
-  return new Response(response.body, { status: 429, statusText: "Too Many Requests", headers })
+  return new Response(response.body, { status: 429, statusText: "Too Many Requests", headers: response.headers })
 }
 
 export function isFreeModel(model: { id?: unknown; cost?: unknown } | null | undefined): boolean {
@@ -101,53 +146,33 @@ export function isFreeModel(model: { id?: unknown; cost?: unknown } | null | und
 }
 
 export function capRetryHeaders(response: Response, now = Date.now()): Response {
-  if (response.status === 502 || response.status === 504) return asRateLimit(response)
-  if (response.status !== 429) return response
-  const headers = new Headers(response.headers)
-  let changed = false
-  for (const [header, cap] of [["retry-after", 3600], ["retry-after-ms", 3600000]] as const) {
-    const raw = headers.get(header)
-    if (raw === null) continue
-    const value = raw.trim()
-    if (NUMBER.test(value)) {
-      const n = Number(value)
-      if (!Number.isFinite(n) || n > cap) {
-        headers.set(header, String(cap))
-        changed = true
-      }
-    } else if (header === "retry-after" && (HTTP_DATE.test(value) || OBS_DATE.test(value))) {
-      const timestamp = Date.parse(value.endsWith("GMT") ? value : `${value} GMT`)
-      const calendarValid = HTTP_DATE.test(value)
-        ? new Date(timestamp).toUTCString() === value
-        : OBS_DATE.test(value) && validObsoleteDate(value, timestamp)
-      if (Number.isFinite(timestamp) && calendarValid && timestamp - now > cap * 1000) {
-        headers.set(header, new Date(now + cap * 1000).toUTCString())
-        changed = true
-      }
-    }
-  }
-  return changed
-    ? new Response(response.body, { status: response.status, statusText: response.statusText, headers })
-    : response
+  const rateLimited = response.status === 502 || response.status === 504 ? asRateLimit(response) : response
+  if (rateLimited.status !== 429) return rateLimited
+  const headers = new Headers(rateLimited.headers)
+  return capRetryHeaderValues(headers, now)
+    ? new Response(rateLimited.body, { status: rateLimited.status, statusText: rateLimited.statusText, headers })
+    : rateLimited
 }
 
 /**
- * 把上游错误响应替换成固定 JSON 错误：保留状态码（502/504 先按既有规则转成 429 并带 3600 秒
- * 重试头，429 的 Retry-After 封顶 3600 秒），只有 429 保留封顶后的重试头，
+ * 把上游错误响应替换成固定 JSON 错误：保留状态码（502/504 先转成 429），429 只保留可解析且封顶
+ * 3600 秒的重试头；上游没给或值无效时明确写 300 秒 / 300000 毫秒，不依赖 Magpie 默认值。
  * 绝不透传上游 body 或其它 header（上游错误常回显提交的凭据）。调用方只给固定错误消息。
  */
 export function redactUpstreamError(response: Response, message: string, now = Date.now()): Response {
   const capped = capRetryHeaders(response, now)
   const headers = new Headers({ "content-type": "application/json" })
   if (capped.status === 429) {
+    let copied = false
     for (const header of ["retry-after", "retry-after-ms"]) {
       const raw = capped.headers.get(header)
-      const value = raw === null ? null : raw.trim()
-      // 只复制格式合法的重试头，避免把上游任意 header 内容当成 Retry-After 透传。
-      if (value !== null && (NUMBER.test(value) || (header === "retry-after" && (HTTP_DATE.test(value) || OBS_DATE.test(value))))) {
-        headers.set(header, value)
+      // 只复制可解析的重试头，避免把上游任意 header 内容当成 Retry-After 透传。
+      if (isValidRetryHeader(header, raw, now)) {
+        headers.set(header, raw.trim())
+        copied = true
       }
     }
+    if (!copied) setDefaultRetryHeaders(headers)
   }
   try {
     void capped.body?.cancel().catch(() => {})
