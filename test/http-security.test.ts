@@ -72,7 +72,7 @@ describe("local HTTP security", () => {
     const sameOriginHtml = await api("/", { headers: { Origin: origin } })
     expect(sameOriginHtml.status).toBe(200)
     expect(sameOriginHtml.headers.get("access-control-allow-origin")).toBeNull()
-    for (const asset of ["/app.js", "/styles.css", "/icon.svg"]) {
+    for (const asset of ["/app.js", "/providers.js", "/styles.css", "/icon.svg"]) {
       const r = await api(asset, { headers: { "Sec-Fetch-Site": "cross-site" } })
       expect(r.status).toBe(200)
       expect(r.headers.get("access-control-allow-origin")).toBeNull()
@@ -91,12 +91,12 @@ describe("local HTTP security", () => {
     expect(html).toContain('href="styles.css"')
     expect(html).toContain('src="icon.svg"')
     expect(html).toContain('src="app.js"')
-    for (const asset of ["app.js", "styles.css", "icon.svg"]) {
+    for (const asset of ["app.js", "providers.js", "styles.css", "icon.svg"]) {
       expect(html).not.toContain(`"/${asset}"`)
     }
     // 从 HTML 里取出真实引用，按前缀 base 解析；任何逃出前缀的写法都会失败。
     const refs = [...html.matchAll(/\b(?:href|src)="([^"]*)"/g)].map((match) => match[1])
-    for (const asset of ["icon.svg", "styles.css", "app.js"]) {
+    for (const asset of ["icon.svg", "styles.css", "providers.js", "app.js"]) {
       expect(refs).toContain(asset)
       const resolved = new URL(asset, base)
       expect(resolved.origin).toBe(origin)
@@ -118,10 +118,6 @@ describe("local HTTP security", () => {
     expect(new Set(calls)).toEqual(new Set([
       "api/state",
       "api/check",
-      "api/restart",
-      "api/settings/global-auto",
-      "api/settings/instance-auto",
-      "api/settings/instance-disabled",
     ]))
     // 页面在前缀下加载时，app.js 里的相对 fetch 会按文档基准解析到 <前缀>/api/*
     const pageUrl = base.href.endsWith("/") ? base : new URL(`${base.href}/`)

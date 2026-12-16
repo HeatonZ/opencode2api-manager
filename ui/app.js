@@ -6,8 +6,11 @@
     { id: "nas", label: "NAS 内网" },
     { id: "mir", label: "Mir · 106.52.91.165" },
   ]
+  // Restart/disable events belong to the backend but are not surfaced here.
+  const HIDDEN_AUDIT_EVENT = /restart|instance_disabled|instance_enabled|auto_restart/i
   let state = null
-  let pendingRestart = null
+  let connections = null
+  let connectionsError = null
   let toastTimer = null
 
   const $ = (id) => document.getElementById(id)
@@ -73,6 +76,7 @@
   }
 
   function healthInfo(inst) {
+    if (!inst) return { text: "状态未知", cls: "idle" }
     if (inst.lastHealth === "healthy") return { text: "健康", cls: "ok" }
     if (inst.lastHealth === "unhealthy") return { text: "异常", cls: "bad" }
     return { text: "未检查", cls: "idle" }
@@ -95,13 +99,14 @@
     const healthy = state.instances.filter((i) => i.lastHealth === "healthy").length
     const unhealthy = state.instances.filter((i) => i.lastHealth === "unhealthy").length
     const unchecked = state.instances.filter((i) => i.lastHealth === "unchecked").length
+    const connected = connections === null ? null : connections.filter((row) => row.signedIn === true).length
     const box = $("stats")
     const cards = [
       ["实例总数", total, "idle"],
       ["健康", healthy, "ok"],
       ["异常", unhealthy, "bad"],
       ["未检查", unchecked, "idle"],
-      ["全局自动重启", state.globalAutoRestart ? "开" : "关", state.globalAutoRestart ? "ok" : "idle"],
+      ["连接已确认", connected === null ? "状态未知" : `${connected} / ${total}`, connected ? "ok" : "idle"],
       ["最近巡检", state.lastCheckAllAt ? (state.instances.some((i) => i.lastHealth !== "unchecked") ? formatRelative(state.lastCheckAllAt) : "未连接·未检查") : "从未", "idle"],
     ]
     box.replaceChildren(...cards.map(([label, value, cls]) =>
@@ -112,31 +117,12 @@
     ))
   }
 
-  function renderGlobal() {
-    const input = $("global-auto")
-    input.checked = Boolean(state.globalAutoRestart)
-    input.onchange = async () => {
-      const enabled = input.checked
-      input.disabled = true
-      try {
-        const out = await api("api/settings/global-auto", { method: "POST", body: { enabled } })
-        state = out.state
-        render()
-        toast(enabled ? "全局自动重启偏好已开启" : "全局自动重启偏好已关闭")
-      } catch (err) {
-        toast(err.message, true)
-        await load()
-      } finally {
-        input.disabled = false
-      }
-    }
+  function renderReadOnly() {
+    const d = state.driver || { available: false, kind: "disabled", reason: null }
     const driverNote = $("driver-note")
-    const d = state.driver
-    driverNote.replaceChildren(
-      el("span", { text: d.available
-        ? `驱动：${d.kind}${d.kind === "demo" ? "（仅模拟，不执行远端命令）" : ""}`
-        : "远端控制已禁用：未证实安全 SSH/容器归属，不提供真实重启执行；可注入适配器仅用于测试。" }),
-    )
+    driverNote.textContent = d.available
+      ? `驱动：${d.kind}${d.kind === "demo" ? "（模拟，不执行远端命令）" : ""}；本页仍不暴露任何控制操作。`
+      : "远端控制驱动已禁用（disabled）：本页只读，不提供重启或停用。"
     const checkAll = $("check-all-btn")
     checkAll.disabled = false
     checkAll.onclick = async () => {
@@ -192,20 +178,99 @@
     card.replaceChildren(...children)
   }
 
-  function renderProviders() {
-    const card = $("providers-card")
-    const p = state.providers || { managed: false, count: 16, note: "", providerIds: [] }
-    card.replaceChildren(
-      el("div", { class: "recovery-head" },
-        el("div", {},
-          el("h2", { text: "现有供应商插件 · 独立信息" }),
-          el("p", { class: "muted", text: "只读展示，不接管、不改供应商 ID、不改原插件。" }),
+  function providerIds() {
+    return (state.providers && Array.isArray(state.providers.providerIds)) ? state.providers.providerIds : []
+  }
+
+  function connectionMap() {
+    const map = new Map()
+    for (const row of connections || []) map.set(row.id, row)
+    return map
+  }
+
+  function instanceMap() {
+    const map = new Map()
+    for (const inst of state.instances || []) map.set(inst.providerId, inst)
+    return map
+  }
+
+  function connectionBadge(conn) {
+    if (!conn || conn.signedIn === null || conn.signedIn === undefined) return badge("状态未知", "idle")
+    return conn.signedIn ? badge("已连接", "ok") : badge("未连接", "bad")
+  }
+
+  function enabledBadge(conn) {
+    if (!conn || conn.on === null || conn.on === undefined) return badge("状态未知", "idle")
+    return conn.on ? badge("启用", "ok") : badge("已停用", "idle")
+  }
+
+  function modelText(conn) {
+    return conn && conn.modelCount !== null && conn.modelCount !== undefined ? `${conn.modelCount} 个模型` : "状态未知"
+  }
+
+  function renderProvider(providerId, inst, conn) {
+    const title = (conn && conn.name) || providerId
+    const avatar = conn && conn.logo
+      ? el("img", { class: "provider-logo", src: conn.logo, alt: "" })
+      : el("span", { class: "provider-logo fallback", "aria-hidden": "true", text: title.slice(0, 1).toUpperCase() })
+    const health = healthInfo(inst)
+    const lastCheck = inst && inst.lastCheckAt
+      ? `${formatTime(inst.lastCheckAt)}（${formatRelative(inst.lastCheckAt)}）`
+      : inst ? "从未检查" : "状态未知"
+    const cooldown = inst && inst.nextCheckAt && inst.nextCheckAt > Date.now() ? formatTime(inst.nextCheckAt) : "无"
+    return el("article", { class: "provider", "aria-label": `${title} 供应商连接` },
+      el("div", { class: "provider-main" },
+        avatar,
+        el("div", { class: "provider-title" },
+          el("strong", { text: title }),
+          el("span", { class: "instance-id", text: providerId }),
+          el("span", { class: "endpoint", text: inst ? inst.endpoint : "历史实例地址未知" }),
         ),
-        badge("未接管", "idle"),
       ),
-      el("p", { class: "note", text: p.note || "" }),
-      el("div", { class: "chips" }, ...(p.providerIds || []).map((id) => el("span", { class: "chip", text: id }))),
+      el("div", { class: "provider-badges" },
+        connectionBadge(conn),
+        enabledBadge(conn),
+        inst ? badge(`实例 ${inst.label}`, "idle") : badge("实例状态未知", "idle"),
+      ),
+      el("div", { class: "provider-metrics" },
+        el("div", {}, el("span", { class: "metric-label", text: "模型数" }), el("span", { class: "metric-value", text: modelText(conn) })),
+        el("div", {}, el("span", { class: "metric-label", text: "实例健康" }), el("span", { class: `metric-value ${health.cls}`, text: health.text })),
+        el("div", {}, el("span", { class: "metric-label", text: "最近检查" }), el("span", { class: "metric-value", text: lastCheck })),
+        el("div", {}, el("span", { class: "metric-label", text: "冷却至" }), el("span", { class: "metric-value", text: cooldown })),
+      ),
     )
+  }
+
+  function renderProviders() {
+    const pill = $("providers-pill")
+    const note = $("providers-note")
+    const list = $("providers-list")
+    const ids = providerIds()
+    const connMap = connectionMap()
+    const instMap = instanceMap()
+    const connected = connections === null ? null : connections.filter((row) => row.signedIn === true).length
+
+    pill.textContent = connections === null ? "状态未知" : `${connected} / ${ids.length} 已连接`
+    pill.className = `pill ${connections === null ? "idle" : connected > 0 ? "ok" : "idle"}`
+
+    const notes = []
+    if (connections === null) {
+      notes.push(`未读取到 Magpie providers:list${connectionsError ? `（${connectionsError}）` : ""}；连接状态显示为“状态未知”，不编造。`)
+    } else {
+      notes.push(`已读取 Magpie providers:list（${connections.length} 个 provider）。`)
+      const extra = connections.filter((row) => !ids.includes(row.id)).length
+      if (extra > 0) notes.push(`另有 ${extra} 个 provider 不在 16 个登记清单内，本页不归并。`)
+    }
+    notes.push("本页只读：不接管 provider ID、不改 provider 配置、不转发请求。")
+    note.textContent = notes.join(" ")
+
+    if (!ids.length) {
+      list.replaceChildren(el("p", { class: "empty", text: "尚未读取到登记清单。" }))
+      return
+    }
+    list.replaceChildren(...ids.map((providerId) =>
+      renderProvider(providerId, instMap.get(providerId), connMap.get(providerId))
+    ))
   }
 
   function renderGroups() {
@@ -238,48 +303,10 @@
     const lastDetail = inst.lastError
       ? el("span", { class: `metric-value ${inst.lastHealth === "unhealthy" ? "bad" : ""}`, text: inst.lastError })
       : el("span", { class: "metric-value", text: inst.lastOutcome ? String(inst.lastOutcome) : "—" })
-    const waiting = inst.nextCheckAt && inst.nextCheckAt > Date.now()
-      ? el("div", { class: "blocked-note", text: `等待检测：${formatTime(inst.nextCheckAt)}（重启后冷却）` })
-      : null
+    const cooldown = inst.nextCheckAt && inst.nextCheckAt > Date.now()
+      ? formatTime(inst.nextCheckAt)
+      : "无"
 
-    const autoToggle = el("input", {
-      type: "checkbox",
-      role: "switch",
-      checked: Boolean(inst.autoRestart),
-      "aria-label": `${inst.id} 自动重启开关`,
-      onchange: async (e) => {
-        const enabled = e.target.checked
-        e.target.disabled = true
-        try {
-          const out = await api("api/settings/instance-auto", { method: "POST", body: { id: inst.id, enabled } })
-          state = out.state
-          render()
-          toast(`${inst.id} 自动重启偏好已${enabled ? "开启" : "关闭"}`)
-        } catch (err) {
-          toast(err.message, true)
-          await load()
-        }
-      },
-    })
-    const disableToggle = el("input", {
-      type: "checkbox",
-      role: "switch",
-      checked: Boolean(inst.disabled),
-      "aria-label": `${inst.id} 人工停用开关`,
-      onchange: async (e) => {
-        const disabled = e.target.checked
-        e.target.disabled = true
-        try {
-          const out = await api("api/settings/instance-disabled", { method: "POST", body: { id: inst.id, disabled } })
-          state = out.state
-          render()
-          toast(disabled ? `${inst.id} 已人工停用，自动重启不会复活它` : `${inst.id} 已重新启用`)
-        } catch (err) {
-          toast(err.message, true)
-          await load()
-        }
-      },
-    })
     const checkBtn = el("button", {
       class: "btn small",
       type: "button",
@@ -291,7 +318,7 @@
           state = out.state
           render()
           if (out.result && out.result.reason === "not_connected") toast(`${inst.id} 未连接，未检查`, false)
-          else if (out.result && out.result.reason === "wait_after_restart") toast(`${inst.id} 重启后等待冷却，暂不检测`)
+          else if (out.result && out.result.reason === "wait_after_restart") toast(`${inst.id} 冷却中，暂不检测`)
           else toast(`${inst.id} 检查完成${state.demo ? "（演示数据）" : ""}`)
         } catch (err) {
           toast(err.message, true)
@@ -299,17 +326,6 @@
         }
       },
     })
-    const restartBtn = el("button", {
-      class: "btn small danger",
-      type: "button",
-      text: inst.controlAvailable ? "手动重启…" : "重启（未启用）",
-      disabled: !inst.controlAvailable,
-      title: inst.controlAvailable ? "打开确认对话框" : (inst.autoBlockedReason || "远端控制未启用"),
-      onclick: () => openRestartModal(inst),
-    })
-    const blocked = inst.autoRestartEffective
-      ? null
-      : el("div", { class: "blocked-note", text: `自动重启不会执行：${blockedReasonText(inst.autoBlockedReason)}` })
 
     return el("article", { class: "instance", "aria-label": `${inst.label} 实例` },
       el("div", { class: "instance-main" },
@@ -322,43 +338,24 @@
       ),
       el("div", { class: "metrics" },
         el("div", {}, el("span", { class: "metric-label", text: "最近检查" }), el("span", { class: "metric-value", text: lastCheck })),
-        el("div", {}, el("span", { class: "metric-label", text: "故障计数" }), el("span", { class: `metric-value ${inst.failures > 0 ? "bad" : ""}`, text: `${inst.failures} / ${state.policy.failureThreshold}` })),
+        el("div", {}, el("span", { class: "metric-label", text: "连续可重试故障" }), el("span", { class: `metric-value ${inst.failures > 0 ? "bad" : ""}`, text: `${inst.failures} / ${state.policy.failureThreshold}` })),
         el("div", {}, el("span", { class: "metric-label", text: "最近结果" }), lastDetail),
-        el("div", {}, el("span", { class: "metric-label", text: "窗口内重启" }), el("span", { class: "metric-value", text: `${inst.restarts.length} / ${state.policy.maxRestartsPerWindow}` })),
-        waiting,
+        el("div", {}, el("span", { class: "metric-label", text: "冷却至" }), el("span", { class: "metric-value", text: cooldown })),
       ),
       el("div", { class: "instance-controls" },
-        el("label", { class: "control-line" },
-          el("span", {}, "自动重启", el("small", { text: "逐实例开关" })),
-          autoToggle,
-        ),
-        el("label", { class: "control-line" },
-          el("span", {}, "人工停用", el("small", { text: "停用后不自动复活" })),
-          disableToggle,
-        ),
-        blocked,
-        el("div", { class: "button-row" }, checkBtn, restartBtn),
+        el("p", { class: "note", text: "只读实例：不提供重启或停用操作。" }),
+        el("div", { class: "button-row" }, checkBtn),
       ),
     )
   }
 
-  function blockedReasonText(reason) {
-    const map = {
-      instance_disabled: "已人工停用",
-      global_auto_restart_off: "全局开关关闭",
-      instance_auto_restart_off: "逐实例开关关闭",
-      driver_unavailable: "远端控制驱动未启用",
-      mir_windows_ownership_unverified: "Mir Windows 归属未验证，拒绝自动重启",
-      auto_not_allowed: "策略不允许",
-    }
-    return map[reason] || reason || "策略阻止"
-  }
-
   function renderAudit() {
     const list = $("audit-list")
-    const rows = (state.audit || []).slice(0, 80)
+    const rows = (state.audit || [])
+      .filter((entry) => !HIDDEN_AUDIT_EVENT.test(String(entry.event || "")))
+      .slice(0, 80)
     if (!rows.length) {
-      list.replaceChildren(el("p", { class: "empty", text: "暂无审计记录。" }))
+      list.replaceChildren(el("p", { class: "empty", text: "暂无只读巡检记录。" }))
       return
     }
     list.replaceChildren(...rows.map((a) =>
@@ -378,85 +375,56 @@
     if (!state) return
     renderBanner()
     renderStats()
-    renderGlobal()
-    renderRecovery()
+    renderReadOnly()
     renderProviders()
+    renderRecovery()
     renderGroups()
     renderAudit()
   }
 
-  function openRestartModal(inst) {
-    pendingRestart = inst
-    $("modal-title").textContent = `确认手动重启 ${inst.label}`
-    $("modal-body").replaceChildren(
-      el("div", { class: "warning-box", text: "这是明确的手动管理动作：只影响该实例对应的已登记目标；请先确认实例身份与地址。真实模式下远端控制未启用，不会执行。" }),
-      el("dl", { class: "kv" },
-        el("dt", { text: "实例" }), el("dd", { text: `${inst.label}（${inst.providerId}）` }),
-        el("dt", { text: "地址" }), el("dd", { text: inst.endpoint }),
-        el("dt", { text: "历史标注" }), el("dd", { text: "历史登记，不代表今日健康；控制目标未验证" }),
-      ),
-    )
-    const input = $("confirm-input")
-    input.value = ""
-    input.placeholder = `输入 ${inst.id} 确认`
-    $("reason-input").value = ""
-    $("confirm-restart-btn").disabled = true
-    input.oninput = () => { $("confirm-restart-btn").disabled = input.value.trim() !== inst.id }
-    $("modal").hidden = false
-    setTimeout(() => input.focus(), 20)
-  }
-
-  function closeModal() {
-    $("modal").hidden = true
-    pendingRestart = null
-  }
-
-  async function submitRestart(ev) {
-    ev.preventDefault()
-    if (!pendingRestart) return
-    const id = pendingRestart.id
-    const confirm = $("confirm-input").value.trim()
-    if (confirm !== id) {
-      toast(`请输入 ${id} 确认`, true)
+  async function loadConnections() {
+    if (typeof window.magpie?.read !== "function" || !window.magpieProviderList) {
+      connections = null
+      connectionsError = typeof window.magpie?.read === "function"
+        ? "providers:list 解析器不可用"
+        : "Magpie 未提供 providers:list 读取能力"
       return
     }
-    const reason = $("reason-input").value.trim()
-    const btn = $("confirm-restart-btn")
-    btn.disabled = true
     try {
-      const out = await api("api/restart", { method: "POST", body: { id, confirm, reason: reason || undefined } })
-      state = out.state
-      closeModal()
-      render()
-      toast(out.result && out.result.simulated ? `${id} 演示重启完成（模拟，未执行远端命令）` : `${id} 重启请求已执行`)
+      const raw = await window.magpie.read?.("providers:list")
+      if (raw === undefined || raw === null) {
+        connections = null
+        connectionsError = "providers:list 未返回数据"
+        return
+      }
+      connections = window.magpieProviderList.normalizeProviderList(raw)
+      connectionsError = null
     } catch (err) {
-      toast(err.message, true)
-      btn.disabled = false
+      connections = null
+      connectionsError = err && err.message ? err.message : "读取 providers:list 失败"
     }
   }
 
   async function load() {
+    let data = null
     try {
-      const data = await api("api/state")
-      state = data
-      render()
+      data = await api("api/state")
     } catch (err) {
       const banner = $("banner")
       banner.className = "banner demo"
       banner.replaceChildren(el("span", { class: "banner-dot" }), el("span", { text: `加载失败：${err.message}` }))
       toast(err.message, true)
+      return
     }
+    state = data
+    await loadConnections()
+    render()
   }
 
   function init() {
     $("refresh-btn").onclick = () => load()
-    $("modal-close").onclick = closeModal
-    $("modal-cancel").onclick = closeModal
-    document.querySelector("[data-close-modal]").onclick = closeModal
-    $("restart-form").onsubmit = submitRestart
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("modal").hidden) closeModal() })
     load()
-    setInterval(() => { if (!document.hidden && $("modal").hidden) load() }, 30000)
+    setInterval(() => { if (!document.hidden) load() }, 30000)
   }
 
   init()

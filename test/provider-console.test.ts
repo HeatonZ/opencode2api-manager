@@ -1,0 +1,216 @@
+import { describe, expect, test } from "bun:test"
+import fs from "node:fs"
+import path from "node:path"
+
+const ROOT = path.join(import.meta.dir, "..")
+const readText = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8")
+const exists = (rel: string) => fs.existsSync(path.join(ROOT, rel))
+
+const html = readText("ui/index.html")
+const appJs = readText("ui/app.js")
+const css = readText("ui/styles.css")
+const readme = readText("README.md")
+const pkg = JSON.parse(readText("package.json")) as any
+const providersJs = exists("ui/providers.js") ? readText("ui/providers.js") : ""
+
+/** providers.js is a classic script that publishes a small namespace on window. */
+function loadProviderListHelpers() {
+  expect(providersJs.length).toBeGreaterThan(0)
+  const sandbox: { window: Record<string, unknown> } = { window: {} }
+  new Function("window", providersJs)(sandbox.window)
+  const helpers = sandbox.window.magpieProviderList as {
+    normalizeProviderList: (raw: unknown) => Array<Record<string, unknown>>
+  }
+  expect(helpers).toBeDefined()
+  expect(typeof helpers.normalizeProviderList).toBe("function")
+  return helpers
+}
+
+describe("package manifest declares the read-only provider listing", () => {
+  test("version and summary describe the unified read-only console", () => {
+    expect(pkg.version).toBe("0.3.0")
+    expect(pkg.magpie.summary.zh).toBe("统一查看 16 个 opencode2api 供应商连接与健康状态；不接管 provider、不执行远端控制")
+    expect(pkg.magpie.page.reads).toEqual(["providers:list"])
+  })
+
+  test("the plugin still declares no provider ownership hooks", () => {
+    const manifest = pkg.magpie
+    expect(manifest.providers).toBeUndefined()
+    expect(manifest.auth).toBeUndefined()
+    expect(manifest.page.service).toEqual({ port: 14327, option: "port" })
+  })
+})
+
+describe("UI DOM contains no restart or disable controls", () => {
+  test("removed restart/disable elements are absent from markup", () => {
+    for (const id of [
+      "global-auto",
+      "modal",
+      "restart-form",
+      "confirm-input",
+      "reason-input",
+      "confirm-restart-btn",
+      "modal-cancel",
+      "modal-close",
+      "instance-auto",
+      "instance-disabled",
+      "autoRestart",
+    ]) {
+      expect(html).not.toContain(`id="${id}"`)
+    }
+    expect(html).not.toContain("手动重启")
+    expect(html).not.toContain("人工停用")
+    expect(html).not.toContain("确认重启")
+    expect(html).not.toContain("全局自动重启")
+    expect(html).not.toContain('role="switch"')
+    expect(html).not.toContain("data-close-modal")
+  })
+
+  test("read-only controls and the provider console are present", () => {
+    for (const id of [
+      "refresh-btn",
+      "check-all-btn",
+      "banner",
+      "stats",
+      "providers-section",
+      "providers-list",
+      "providers-pill",
+      "recovery-card",
+      "groups",
+      "audit-list",
+    ]) {
+      expect(html).toContain(`id="${id}"`)
+    }
+    expect(html).toContain("供应商连接")
+    expect(html).toContain("只读")
+    // providers.js must load before app.js so the parser exists when the page boots.
+    expect(html.indexOf('src="providers.js"')).toBeGreaterThan(0)
+    expect(html.indexOf('src="providers.js"')).toBeLessThan(html.indexOf('src="app.js"'))
+  })
+
+  test("static references stay relative for Magpie's plugin prefix", () => {
+    const refs = [...html.matchAll(/\b(?:href|src)="([^"]*)"/g)].map((match) => match[1])
+    for (const required of ["icon.svg", "styles.css", "providers.js", "app.js"]) {
+      expect(refs).toContain(required)
+    }
+    for (const ref of refs) {
+      expect(ref.startsWith("/")).toBe(false)
+      expect(ref).not.toMatch(/^[a-z][a-z0-9+.-]*:/i)
+    }
+  })
+})
+
+describe("app.js only calls read-only APIs and reads providers:list", () => {
+  test("no restart/disable/auto POST helpers remain in the UI", () => {
+    const calls = [...appJs.matchAll(/\bapi\("([^"]+)"/g)].map((match) => match[1])
+    expect(calls.length).toBeGreaterThan(0)
+    expect(new Set(calls)).toEqual(new Set(["api/state", "api/check"]))
+    expect(appJs).not.toContain("api/restart")
+    expect(appJs).not.toContain("api/settings/")
+    expect(appJs).not.toContain("openRestartModal")
+    expect(appJs).not.toContain("submitRestart")
+    expect(appJs).not.toContain("pendingRestart")
+  })
+
+  test("provider connections come from the Magpie bridge read API", () => {
+    expect(appJs).toContain('window.magpie.read?.("providers:list")')
+    expect(appJs).toContain("window.magpieProviderList")
+    expect(appJs).toContain("状态未知")
+    expect(appJs).toContain("providers-list")
+    expect(appJs).toContain("modelCount")
+  })
+
+  test("audit view hides restart and disable events", () => {
+    expect(appJs).toContain("const HIDDEN_AUDIT_EVENT = /restart|instance_disabled|instance_enabled|auto_restart/i")
+    expect(appJs).toContain("HIDDEN_AUDIT_EVENT.test")
+  })
+
+  test("all fetch targets are relative", () => {
+    for (const call of [...appJs.matchAll(/\bapi\("([^"]+)"/g)].map((match) => match[1])) {
+      expect(call.startsWith("api/")).toBe(true)
+      expect(call.startsWith("/")).toBe(false)
+      expect(call).not.toMatch(/^[a-z][a-z0-9+.-]*:/i)
+    }
+  })
+})
+
+describe("tolerant providers:list parser never invents connection state", () => {
+  test("accepts the array form with signedIn/on/model array", () => {
+    const { normalizeProviderList } = loadProviderListHelpers()
+    const rows = normalizeProviderList([
+      { id: "opencode2api-my", name: "My", signedIn: true, on: true, models: [{ id: "a" }, { id: "b" }] },
+    ])
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      id: "opencode2api-my",
+      name: "My",
+      signedIn: true,
+      on: true,
+      modelCount: 2,
+    })
+  })
+
+  test("accepts object containers and id-keyed maps", () => {
+    const { normalizeProviderList } = loadProviderListHelpers()
+    expect(normalizeProviderList({ providers: [{ id: "a", signedIn: false }] })).toEqual([
+      { id: "a", name: null, logo: null, signedIn: false, on: null, modelCount: null },
+    ])
+    const mapped = normalizeProviderList({ a: { signedIn: false }, b: { on: true, modelCount: 4 } })
+    expect(mapped.map((row) => row.id).sort()).toEqual(["a", "b"])
+    expect(mapped.find((row) => row.id === "a")).toMatchObject({ signedIn: false, on: null })
+    expect(mapped.find((row) => row.id === "b")).toMatchObject({ signedIn: null, on: true, modelCount: 4 })
+  })
+
+  test("missing fields stay null and unusable input yields no rows", () => {
+    const { normalizeProviderList } = loadProviderListHelpers()
+    const [row] = normalizeProviderList([{ id: "a" }])
+    expect(row.signedIn).toBeNull()
+    expect(row.on).toBeNull()
+    expect(row.modelCount).toBeNull()
+    expect(row.name).toBeNull()
+    expect(row.logo).toBeNull()
+    expect(normalizeProviderList(null)).toEqual([])
+    expect(normalizeProviderList(undefined)).toEqual([])
+    expect(normalizeProviderList("nope")).toEqual([])
+    expect(normalizeProviderList({ ok: true })).toEqual([])
+    expect(normalizeProviderList([{ signedIn: true }])).toEqual([])
+  })
+
+  test("only data-URL logos are kept; remote logos are dropped", () => {
+    const { normalizeProviderList } = loadProviderListHelpers()
+    const rows = normalizeProviderList([
+      { id: "a", logo: "https://evil.example/x.png" },
+      { id: "b", logo: "data:image/png;base64,AA" },
+    ])
+    expect(rows.find((row) => row.id === "a")!.logo).toBeNull()
+    expect(rows.find((row) => row.id === "b")!.logo).toBe("data:image/png;base64,AA")
+  })
+
+  test("duplicate ids merge without fabricating fields", () => {
+    const { normalizeProviderList } = loadProviderListHelpers()
+    const rows = normalizeProviderList([
+      { id: "a", signedIn: true },
+      { id: "a", on: true, models: 3 },
+    ])
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ id: "a", signedIn: true, on: true, modelCount: 3 })
+  })
+})
+
+describe("README documents the new read-only positioning", () => {
+  test("version, bridge read and the no-forwarding boundary are stated", () => {
+    expect(readme).toContain("0.3.0")
+    expect(readme).toContain("providers:list")
+    expect(readme).toContain("不接管")
+    expect(readme).toContain("不转发")
+    expect(readme).toContain("16")
+    expect(readme).toMatch(/key/i)
+    expect(readme).toContain("状态未知")
+  })
+
+  test("README explains the backend APIs stay but the UI does not expose them", () => {
+    expect(readme).toContain("UI")
+    expect(readme).toContain("/api/restart")
+    expect(readme).toContain("disabled")
+  })
+})

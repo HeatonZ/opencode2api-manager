@@ -301,6 +301,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           })
         }
 
+        if (method === "GET" && pathname === "/providers.js") return serveUiFile("providers.js", "text/javascript; charset=utf-8")
         if (method === "GET" && pathname === "/app.js") return serveUiFile("app.js", "text/javascript; charset=utf-8")
         if (method === "GET" && pathname === "/styles.css") return serveUiFile("styles.css", "text/css; charset=utf-8")
         if (method === "GET" && pathname === "/icon.svg") return serveUiFile("icon.svg", "image/svg+xml")
