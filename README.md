@@ -1,6 +1,6 @@
 # opencode2api 聚合供应商（Magpie 插件）
 
-Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.5.0**）。Magpie 中**只有一个**供应商 `opencode2api`；原来的 **16 个** opencode2api 实例的 endpoint 和各自的 API key 都在插件页面的「聚合供应商配置」里集中维护。插件按请求里的模型路由到对应实例，每个实例只用自己的 key；实例 429/502/504 或网络失败时自动换下一个可用实例。**不共享 key、不把请求转发到其他实例、不执行任何远端重启或停用控制**。
+Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.5.1**）。Magpie 中**只有一个**供应商 `opencode2api`；原来的 **16 个** opencode2api 实例的 endpoint 和各自的 API key 都在插件页面的「聚合供应商配置」里集中维护。插件按请求里的模型路由到对应实例，每个实例只用自己的 key；实例 429/502/504 或网络失败时自动换下一个可用实例。**不共享 key、不把请求转发到其他实例、不执行任何远端重启或停用控制**。
 
 ## 它做什么
 
@@ -35,7 +35,7 @@ Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.5.0**）。Magpie 中*
 cd F:\code\opencode2api-instance-manager
 bun install                      # 仅 devDependencies：bun-types、typescript
 bun run typecheck                # tsc --noEmit
-bun test                         # 123 pass / 0 fail（11 个测试文件）
+bun test                         # 130 pass / 0 fail（12 个测试文件）
 bun run demo                     # 演示模式：http://127.0.0.1:14327/
 bun run start                    # 真实模式：http://127.0.0.1:14327/
 OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start # 显式启用只读探针
@@ -47,9 +47,14 @@ OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start # 显式启用只�
 
 ### 更新切换时的端口重试
 
-Magpie 更新插件时，新进程可能早于旧进程释放 `14327`。页面工厂用 `src/port-retry.ts` 做有界重试：最多 60 次、每次间隔 250ms（约 15 秒）。仅对 `EADDRINUSE` 及 Bun 的 `Is port ... in use?` / `address already in use` 文案重试；其他错误立即失败，15 秒后仍占用则抛出原始错误。
+Magpie 更新插件时，新进程可能早于旧进程释放 `14327`。页面工厂（`src/page-service.ts` + `src/port-retry.ts`）现在这样处理：
 
-重试期间始终只尝试绑定自己的本地服务（`127.0.0.1`），**不探测、不接管、不转发到任何未知监听者**。并发调用共享同一个启动 Promise；启动最终失败后重置，下一次调用可以重新尝试。
+- 初始只做 2 次快速尝试（间隔 250ms），避免把 Magpie 插件加载卡满 15 秒。
+- 仅对 `EADDRINUSE` 及 Bun 的 `Is port ... in use?` / `address already in use` 文案进入后台重试：每 250ms 一次，最多 1200 次（约 5 分钟）。端口一空就启动页面服务，Magpie 的页面代理下一次轮询（每 30 秒）即可连上。
+- 端口暂时占用时**插件本身仍加载成功**，不再被标记 failed；后台最终仍失败只走可选回调，不把错误抛给 Magpie。其他错误（非法端口、权限不足等）仍立即失败并抛出原始错误。
+- 并发页面工厂共享同一个启动/后台重试流程，不会重复绑定。
+
+重试期间始终只尝试绑定自己的本地服务（`127.0.0.1`），**不探测、不接管、不转发到任何未知监听者**；不输出监听地址、令牌或运行时细节。
 
 ### 只读健康探针
 
@@ -64,7 +69,7 @@ Magpie 更新插件时，新进程可能早于旧进程释放 `14327`。页面�
 
 ## 安装到 Magpie
 
-仓库：`https://github.com/HeatonZ/opencode2api-manager`，产品版本见 `package.json`（**`0.5.0`**）。**本版尚未发布**，未部署、未替换、未重启已安装插件，也未修改 Magpie/NAS 配置。
+仓库：`https://github.com/HeatonZ/opencode2api-manager`，产品版本见 `package.json`（**`0.5.1`**）。**本版尚未发布**，未部署、未替换、未重启已安装插件，也未修改 Magpie/NAS 配置。
 
 - `package.json`：`type: "module"`、`main`/`exports` 指向 `index.ts`；`magpie.page` 与 `magpie.options` 保留页面服务端口。
 - `page/index.html` → `_magpie/bridge.js` → `page/boot.js`；`boot.js` 读取 `window.magpie.ready` / `options.get()` / `window.magpie.service` 跳到本地服务页面。
@@ -82,17 +87,18 @@ Magpie 更新插件时，新进程可能早于旧进程释放 `14327`。页面�
 
 ## 测试
 
-`bun test`：**123 pass / 0 fail**（11 个测试文件）。
+`bun test`：**128 pass / 0 fail**（12 个测试文件）。
 
 `bun run typecheck`：`tsc --noEmit` 通过。
 
 - `test/providers.test.ts`：单供应商导出/配置/鉴权；配置存取、脱敏、保留/清空 key、原子拒绝、URL 校验、0600 权限（非 Windows）；模型发现并发失败容忍、免费过滤、去重与缓存；按模型路由到正确的实例与独立 key、Magpie 占位 key 不外发、跨 origin 与凭据拒绝、429 冷却重试/封顶、502/504 转换、流式不重试；GET/POST `/api/provider-config` 的令牌门槛、脱敏与保存校验。
 - `test/provider-console.test.ts`：页面包含 `provider-config-section`/16 行配置渲染/保存接线；`providers:list` 容错解析只认单个 `opencode2api`；外部 provider 不混计；凭据不进入 DOM/可访问标签；README 与版本断言。
+- `test/page-service.test.ts`：端口空闲立即启动；EADDRINUSE 不抛给 Magpie、后台重试直到成功；永久占用只经回调报告一次；非端口错误仍抛出；并发页面工厂共享启动与后台重试。
 - 其他测试覆盖端口重试、分类恢复政策、SSRF 白名单探针、HTTP 安全/CORS/CSP、演示模式、recovery 只读语义、持久化脱敏等既有行为。
 
 ## 已知缺口与剩余风险
 
-- 本版 `0.5.0` **尚未发布、尚未部署到真实 Magpie，尚未做真实宿主验收**（包括单供应商登录、16 实例配置保存、真实模型发现与路由、429 冷却切换）；已安装的 v0.4.0/v0.3.x 保持原样。未来部署/重载需单独授权。
+- 本版 `0.5.1` 修复 v0.5.0 在 NAS 更新时被 `14327` 短暂占用卡死的问题：v0.5.0 于 2026-12-16 13:17:24 UTC 在 NAS 上 15 秒重试耗尽后被 Magpie 标记 failed，随后端口空闲但插件页面服务未再启动。v0.5.1 在端口占用时先让插件加载成功，再后台重试约 5 分钟。本版尚未安装/部署到真实 Magpie，未做真实宿主验收（单供应商登录、16 实例配置保存、真实模型发现与路由、429 冷却切换）；已安装的 v0.5.0/v0.4.0/v0.3.x 保持原样。未来部署/重载需单独授权。
 - 模型路由依赖最近一次 30 秒缓存的支持实例集合；未命中模型或缓存过期时会按实例顺序尝试，可能需要多一次失败重试。
 - 不支持跨实例合并同名模型的不同参数或按额度/延迟做精细加权；只做了“支持该模型的实例优先、未冷却优先、最近成功更早优先”。
 - 健康页不探测页面里覆盖后的 endpoint；真实实例 key 和配置需要用户自己在插件页面填写，未在仓库包含任何真实 key。
