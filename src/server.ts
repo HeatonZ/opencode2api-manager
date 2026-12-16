@@ -1,13 +1,14 @@
 import fs from "node:fs"
 import path from "node:path"
 import crypto from "node:crypto"
+import { lookup } from "node:dns/promises"
 import { fileURLToPath } from "node:url"
 import { Manager, ManagerError } from "./manager"
 import { ManagerStore } from "./store"
 import { DemoProbe, HttpProbe, UnconnectedProbe, type Probe } from "./checker"
 import { DemoRemoteDriver, DisabledRemoteDriver } from "./driver"
 import { RecoveryClient } from "./recovery"
-import { getInstance } from "./registry"
+import { getInstance, REGISTRY } from "./registry"
 import type { RemoteDriver, RecoveryPolicyConfig } from "./policy"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -27,6 +28,8 @@ export interface StartOptions {
   probeAllowIds?: string[]
   /** 只读探针单次请求超时（毫秒），默认由 HttpProbe 决定。 */
   probeTimeoutMs?: number
+  /** 未显式设白名单时，用它判断登记实例的主机名在本机是否可解析。 */
+  resolveHost?: (hostname: string) => Promise<boolean>
   fetchImpl?: typeof fetch
   policyConfig?: Partial<RecoveryPolicyConfig>
   inspectionIntervalMs?: number
@@ -107,7 +110,7 @@ function parseProbeAllowIds(raw: string | undefined): string[] {
 }
 
 /**
- * 只把登记过的实例 ID 解析成 registry 里固定的 probeUrl。
+ * 只把登记过的实例 ID 解析成 registry 里固定的 healthUrl。
  * 任何未知 ID、URL 形态的输入、其它主机名一律丢弃，白名单永远不可能来自调用方提供的 URL。
  */
 function resolveProbeAllowUrls(ids: string[]): string[] {
@@ -115,11 +118,25 @@ function resolveProbeAllowUrls(ids: string[]): string[] {
   for (const id of ids) {
     const reg = getInstance(id)
     if (!reg) continue
-    if (!urls.includes(reg.probeUrl)) urls.push(reg.probeUrl)
+    if (!urls.includes(reg.healthUrl)) urls.push(reg.healthUrl)
   }
   return urls
 }
 
+
+/** 只读探针只打匿名 /healthz；DNS 不可解析的实例（如 NAS 内部主机名）自动跳过。 */
+async function defaultResolveHost(hostname: string): Promise<boolean> {
+  const host = hostname.startsWith("[") ? hostname.slice(1, -1) : hostname
+  if (host === "127.0.0.1" || host === "localhost" || host === "::1") return true
+  try { await lookup(host); return true } catch { return false }
+}
+
+async function resolvableProbeUrls(resolveHost: (hostname: string) => Promise<boolean>): Promise<string[]> {
+  const checks = await Promise.all(REGISTRY.map(async (row) => {
+    try { return (await resolveHost(new URL(row.healthUrl).hostname)) ? row.healthUrl : null } catch { return null }
+  }))
+  return checks.filter((url) => url !== null) as string[]
+}
 export async function startServer(opts: StartOptions = {}): Promise<RunningServer> {
   const requestedPort = opts.port ?? Number(process.env.OPENCODE2API_MANAGER_PORT || 14327)
   const demo = opts.demo ?? (process.env.OPENCODE2API_MANAGER_DEMO === "1")
@@ -131,7 +148,12 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   const probeAllowIds = demo
     ? []
     : (opts.probeAllowIds !== undefined ? opts.probeAllowIds : parseProbeAllowIds(process.env[PROBE_ALLOWLIST_ENV]))
-  const probeAllowUrls = resolveProbeAllowUrls(probeAllowIds)
+  const explicitAllowlist = opts.probeAllowIds !== undefined || process.env[PROBE_ALLOWLIST_ENV] !== undefined
+  const probeAllowUrls = demo || (explicitAllowlist && probeAllowIds.length === 0)
+    ? []
+    : probeAllowIds.length > 0
+      ? resolveProbeAllowUrls(probeAllowIds)
+      : await resolvableProbeUrls(opts.resolveHost ?? defaultResolveHost)
   const probe = opts.probe ?? (demo
     ? new DemoProbe({ now })
     : probeAllowUrls.length > 0

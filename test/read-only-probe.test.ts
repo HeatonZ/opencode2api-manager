@@ -5,8 +5,8 @@ import { REGISTRY, getInstance } from "../src/registry"
 const TOKEN = "local-harness-token"
 const ENV_KEY = "OPENCODE2API_MANAGER_PROBE_ALLOWLIST"
 
-const MY1_PROBE_URL = getInstance("my-1")!.probeUrl
-const MY2_PROBE_URL = getInstance("my-2")!.probeUrl
+const MY1_HEALTH_URL = getInstance("my-1")!.healthUrl
+const MY2_HEALTH_URL = getInstance("my-2")!.healthUrl
 
 const realInstance = (instance: { id: string }): boolean => REGISTRY.some((r) => r.id === instance.id)
 
@@ -51,10 +51,10 @@ afterEach(async () => {
 })
 
 describe("read-only probe wiring (real mode)", () => {
-  test("default: no allowlist means unconnected probe and zero network probing", async () => {
+  test("default: when no host resolves, probe stays unconnected and zero network probing", async () => {
     delete process.env[ENV_KEY]
     const { calls, impl } = spyFetch()
-    const app = await start({ port: 0, token: TOKEN, storePath: null, demo: false, fetchImpl: impl, inspectionIntervalMs: 10 })
+    const app = await start({ port: 0, token: TOKEN, storePath: null, demo: false, fetchImpl: impl, inspectionIntervalMs: 10, resolveHost: async () => false })
     expect(app.manager.snapshotView().connected).toBe(false)
     const state = await apiState(app)
     expect(state.connected).toBe(false)
@@ -80,8 +80,8 @@ describe("read-only probe wiring (real mode)", () => {
     expect(state.banner).toContain("真实模式：只读健康探针已启用（仅白名单实例）；远端控制驱动未启用，不会自动重启或修改任何服务。")
 
     const out = await app.manager.checkAll()
-    expect(calls).toEqual([MY1_PROBE_URL])
-    expect(calls).not.toContain(MY2_PROBE_URL)
+    expect(calls).toEqual([MY1_HEALTH_URL])
+    expect(calls).not.toContain(MY2_HEALTH_URL)
 
     const row = (id: string) => out.state.instances.find((i) => i.id === id)!
     expect(row("my-1").lastHealth).toBe("healthy")
@@ -123,18 +123,18 @@ describe("read-only probe wiring (real mode)", () => {
     })
     expect(mixedApp.manager.snapshotView().connected).toBe(true)
     await mixedApp.manager.checkAll()
-    expect(mixed.calls).toEqual([MY1_PROBE_URL])
+    expect(mixed.calls).toEqual([MY1_HEALTH_URL])
     expect(mixed.calls.some((u) => u.includes("169.254.169.254"))).toBe(false)
   })
 
   test("env allowlist parses instance IDs and silently drops unknown or URL-shaped entries", async () => {
-    process.env[ENV_KEY] = ` my-1 , bogus-id , http://169.254.169.254/latest/meta-data/ , ${MY2_PROBE_URL} ,my-3`
+    process.env[ENV_KEY] = ` my-1 , bogus-id , http://169.254.169.254/latest/meta-data/ , ${MY2_HEALTH_URL} ,my-3`
     const { calls, impl } = spyFetch()
     const app = await start({ port: 0, token: TOKEN, storePath: null, demo: false, fetchImpl: impl })
     expect(app.manager.snapshotView().connected).toBe(true)
     await app.manager.checkAll()
-    expect([...calls].sort()).toEqual([MY1_PROBE_URL, getInstance("my-3")!.probeUrl].sort())
-    expect(calls.every((u) => REGISTRY.some((r) => r.probeUrl === u))).toBe(true)
+    expect([...calls].sort()).toEqual([MY1_HEALTH_URL, getInstance("my-3")!.healthUrl].sort())
+    expect(calls.every((u) => REGISTRY.some((r) => r.healthUrl === u))).toBe(true)
   })
 
   test("explicit start option wins over the environment allowlist", async () => {
@@ -163,7 +163,7 @@ describe("read-only probe wiring (real mode)", () => {
   test("background inspection only runs when the probe is enabled, and stops after stop()", async () => {
     delete process.env[ENV_KEY]
     const off = spyFetch()
-    const offApp = await start({ port: 0, token: TOKEN, storePath: null, demo: false, fetchImpl: off.impl, inspectionIntervalMs: 10 })
+    const offApp = await start({ port: 0, token: TOKEN, storePath: null, demo: false, fetchImpl: off.impl, inspectionIntervalMs: 10, resolveHost: async () => false })
     await Bun.sleep(50)
     expect(off.calls).toEqual([])
     expect(offApp.manager.snapshotView().lastCheckAllAt).toBeNull()
@@ -182,7 +182,7 @@ describe("read-only probe wiring (real mode)", () => {
 
   test("enabling the probe still cannot restart anything: driver stays unavailable", async () => {
     delete process.env[ENV_KEY]
-    const { impl } = spyFetch({ [MY1_PROBE_URL]: () => new Response("unavailable", { status: 503 }) })
+    const { impl } = spyFetch({ [MY1_HEALTH_URL]: () => new Response("unavailable", { status: 503 }) })
     const app = await start({ port: 0, token: TOKEN, storePath: null, demo: false, probeAllowIds: ["my-1"], fetchImpl: impl })
     expect(app.manager.snapshotView().connected).toBe(true)
     app.manager.setGlobalAuto(true)
@@ -250,7 +250,7 @@ describe("RECOVERY_URL sidecar chain (read-only)", () => {
     const sidecar = fakeSidecar()
     try {
       process.env.RECOVERY_URL = sidecar.url
-      const app = await start({ port: 0, token: TOKEN, storePath: null, demo: false })
+      const app = await start({ port: 0, token: TOKEN, storePath: null, demo: false, resolveHost: async () => false })
       const state = await apiState(app)
       expect(state.recovery.connected).toBe(true)
       expect(state.recovery.state).toBe("observed-active")
@@ -282,7 +282,7 @@ describe("RECOVERY_URL sidecar chain (read-only)", () => {
     const sidecar = fakeSidecar()
     const recoveryUrl = sidecar.url
     sidecar.server.stop(true)
-    const app = await start({ port: 0, token: TOKEN, storePath: null, demo: false, recoveryUrl })
+    const app = await start({ port: 0, token: TOKEN, storePath: null, demo: false, recoveryUrl, resolveHost: async () => false })
     const res = await fetch(`http://127.0.0.1:${app.port}/api/state`, { headers: { "X-Manager-Token": app.token } })
     expect(res.status).toBe(200)
     const state = await res.json() as any
@@ -291,5 +291,39 @@ describe("RECOVERY_URL sidecar chain (read-only)", () => {
     expect(state.recovery.live).toBe(false)
     expect(state.recovery.observedActive).toBe(false)
     expect(state.instances.find((i: any) => i.id === "my-1").lastHealth).toBe("unchecked")
+  })
+})
+
+describe("default read-only probe selection (no explicit allowlist)", () => {
+  test("healthUrl is derived from the historical endpoint without credentials", () => {
+    for (const row of REGISTRY) {
+      expect(row.healthUrl).toBe(row.endpoint.slice(0, -3) + "/healthz")
+      expect(row.healthUrl).not.toContain("?")
+      expect(row.healthUrl).not.toContain("@")
+    }
+  })
+
+  test("resolvable hosts are enabled automatically; unresolvable hosts are skipped without network calls", async () => {
+    delete process.env[ENV_KEY]
+    const { calls, impl } = spyFetch()
+    const resolveHost = async (hostname: string) => !hostname.startsWith("opencode2api")
+    const app = await start({ port: 0, token: TOKEN, storePath: null, demo: false, fetchImpl: impl, resolveHost })
+    expect(app.manager.snapshotView().connected).toBe(true)
+    await app.manager.checkAll()
+    expect(calls.length).toBeGreaterThan(12)
+    expect(calls.every((url) => REGISTRY.some((r) => r.healthUrl === url))).toBe(true)
+    expect(calls.some((url) => url.includes("opencode2api:") || url.includes("opencode2api-2:"))).toBe(false)
+    expect(calls.every((url) => url.endsWith("/healthz"))).toBe(true)
+    const row = app.manager.snapshotView().instances.find((i) => i.id === "nas-1")!
+    expect(row.lastHealth).toBe("unchecked")
+  })
+
+  test("explicit empty allowlist disables probing even when hosts would resolve", async () => {
+    process.env[ENV_KEY] = ""
+    const { calls, impl } = spyFetch()
+    const app = await start({ port: 0, token: TOKEN, storePath: null, demo: false, fetchImpl: impl, resolveHost: async () => true })
+    expect(app.manager.snapshotView().connected).toBe(false)
+    await app.manager.checkAll()
+    expect(calls).toEqual([])
   })
 })

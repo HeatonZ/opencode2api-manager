@@ -190,7 +190,7 @@ export class Manager {
           state: this.snapshotView(),
         }
       }
-      const outcome = await this.probe.probe(id, reg.probeUrl)
+      const outcome = await this.probe.probe(id, reg.healthUrl)
       if (outcome.status === "unchecked") {
         const err = outcome.error || "not_connected"
         const changed = state.lastHealth !== "unchecked" || state.lastError !== err || state.lastCheckSource !== (outcome.source ?? null)

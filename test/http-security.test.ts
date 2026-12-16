@@ -12,7 +12,7 @@ let origin: string
 
 beforeAll(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "opencode2api-manager-http-"))
-  app = await startServer({ port: 0, token: "test-token-0123456789", storePath: path.join(dir, "state.json"), demo: false })
+  app = await startServer({ port: 0, token: "test-token-0123456789", storePath: path.join(dir, "state.json"), demo: false, resolveHost: async () => false })
   token = app.token
   origin = `http://127.0.0.1:${app.port}`
 })
