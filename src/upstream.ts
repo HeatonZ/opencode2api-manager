@@ -92,7 +92,10 @@ function capRetryHeaderValues(headers: Headers, now: number): boolean {
     const value = raw.trim()
     if (NUMBER.test(value)) {
       const n = Number(value)
-      if (!Number.isFinite(n) || n > cap) {
+      if (!Number.isFinite(n)) {
+        headers.delete(header)
+        changed = true
+      } else if (n > cap) {
         headers.set(header, String(cap))
         changed = true
       }
@@ -112,16 +115,17 @@ function capRetryHeaderValues(headers: Headers, now: number): boolean {
 
 function isValidRetryHeader(header: string, raw: string | null, now: number): raw is string {
   if (raw === null) return false
+  const value = raw.trim()
+  // 溢出成 Infinity 的数值不是合法重试时长，不能复制给 Magpie。
+  if (NUMBER.test(value) && !Number.isFinite(Number(value))) return false
   const singleHeader = new Headers()
-  singleHeader.set(header, raw.trim())
+  singleHeader.set(header, value)
   return parseRetryAfterMs(singleHeader, now) !== null
 }
 
-function asRateLimit(response: Response, now: number): Response {
-  const headers = new Headers(response.headers)
-  capRetryHeaderValues(headers, now)
-  if (parseRetryAfterMs(headers, now) === null) setDefaultRetryHeaders(headers)
-  return new Response(response.body, { status: 429, statusText: "Too Many Requests", headers })
+/** 只把网关错误转换为限流响应，保留上游头，由 capRetryHeaders 继续统一封顶。 */
+function asRateLimit(response: Response): Response {
+  return new Response(response.body, { status: 429, statusText: "Too Many Requests", headers: response.headers })
 }
 
 export function isFreeModel(model: { id?: unknown; cost?: unknown } | null | undefined): boolean {
@@ -142,12 +146,12 @@ export function isFreeModel(model: { id?: unknown; cost?: unknown } | null | und
 }
 
 export function capRetryHeaders(response: Response, now = Date.now()): Response {
-  if (response.status === 502 || response.status === 504) return asRateLimit(response, now)
-  if (response.status !== 429) return response
-  const headers = new Headers(response.headers)
+  const rateLimited = response.status === 502 || response.status === 504 ? asRateLimit(response) : response
+  if (rateLimited.status !== 429) return rateLimited
+  const headers = new Headers(rateLimited.headers)
   return capRetryHeaderValues(headers, now)
-    ? new Response(response.body, { status: response.status, statusText: response.statusText, headers })
-    : response
+    ? new Response(rateLimited.body, { status: rateLimited.status, statusText: rateLimited.statusText, headers })
+    : rateLimited
 }
 
 /**

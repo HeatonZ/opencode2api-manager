@@ -72,7 +72,7 @@ API 和页面仅返回 `hasKey` 与 `keyHint`：key 长度 > 8 时只给后 4 �
 ```sh
 bun install                      # 仅 devDependencies：bun-types、typescript
 bun run typecheck                # tsc --noEmit
-bun test                         # 172 pass / 0 fail（14 个测试文件）
+bun test                         # 179 pass / 0 fail（14 个测试文件）
 bun run demo                     # 演示模式：http://127.0.0.1:14327/
 bun run start                    # 真实模式：http://127.0.0.1:14327/
 OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start
@@ -111,11 +111,11 @@ OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start
 
 ## 测试
 
-`bun test`：**172 pass / 0 fail**（14 个测试文件）；`bun run typecheck`：`tsc --noEmit` 通过。
+`bun test`：**179 pass / 0 fail**（14 个测试文件）；`bun run typecheck`：`tsc --noEmit` 通过。
 
 - `test/accounts.test.ts`：`parseAccount` 的 metadata.email / `auth.email` / 旧 key 前缀识别、`local` 才回退聚合、无效 metadata 与 `my-1:` 被拒绝且不访问任何实例、登录 prompt 声明与 `validate`、无 `maxAccounts`、16 个账号 loader/独立 models（metadata 与旧 key 两路）、endpoint 与 key 隔离、缓存/刷新/配置变化、header 清理/Bearer、origin/路径校验、429 cap/502/504、账号模式与 `local` 回退的 400/401/429/502 脱敏。
 - `test/providers.test.ts`：唯一 provider/入口导出、配置持久化脱敏和原子拒绝、短 key 只给掩码的 `keyHintOf`、未知本地 key 被拒绝、旧聚合发现/路由/冷却、API token 门槛。
-- `test/upstream.test.ts`：429 无头/非法头和 502/504 转换均明确返回 300 / 300000，合法上游重试头仍封顶 3600 秒。
+- `test/upstream.test.ts`：429 无头/非法头/溢出超大数值及 502/504 转换均明确返回 300 / 300000，502/504 转换保留上游头且不凭空写重试头，非有限数值重试头被删除，合法上游重试头仍封顶 3600 秒。
 - `test/provider-console.test.ts`：16 行配置渲染/保存、账号说明与新迁移命令（`printf 'my-1\nlocal\n'`、`--no-open`、`--account` 语义）、无 `maxAccounts`、供应商级 providers:list 容错、凭据不进 DOM、版本断言。
 - `test/page-service.test.ts` 与其他既有测试：后台端口重试、并发启动、HTTP/CORS/CSP、只读白名单探针、演示模式、recovery、持久化等。
 
