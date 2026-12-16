@@ -9,7 +9,7 @@ function onlyRetryHeaders(response: Response): string[] {
 }
 
 describe("redactUpstreamError retry headers", () => {
-  test("429 without upstream headers emits an explicit five-minute retry window", () => {
+  test("429 without upstream headers emits an explicit ten-minute retry window", () => {
     const response = redactUpstreamError(
       new Response("upstream echo test-secret-upstream", {
         status: 429,
@@ -20,12 +20,12 @@ describe("redactUpstreamError retry headers", () => {
     )
 
     expect(response.status).toBe(429)
-    expect(response.headers.get("retry-after")).toBe("300")
-    expect(response.headers.get("retry-after-ms")).toBe("300000")
+    expect(response.headers.get("retry-after")).toBe("600")
+    expect(response.headers.get("retry-after-ms")).toBe("600000")
     expect(onlyRetryHeaders(response)).toEqual(["content-type", "retry-after", "retry-after-ms"])
   })
 
-  test("429 with unparseable upstream headers emits the five-minute fallback", () => {
+  test("429 with unparseable upstream headers emits the ten-minute fallback", () => {
     const response = redactUpstreamError(
       new Response("upstream echo test-secret-upstream", {
         status: 429,
@@ -36,12 +36,44 @@ describe("redactUpstreamError retry headers", () => {
     )
 
     expect(response.status).toBe(429)
-    expect(response.headers.get("retry-after")).toBe("300")
-    expect(response.headers.get("retry-after-ms")).toBe("300000")
+    expect(response.headers.get("retry-after")).toBe("600")
+    expect(response.headers.get("retry-after-ms")).toBe("600000")
     expect(onlyRetryHeaders(response)).toEqual(["content-type", "retry-after", "retry-after-ms"])
   })
 
-  test.each([502, 504])("%s without upstream headers converts to 429 with five-minute fallback", (status) => {
+  test.each([502, 504])("%s with unparseable upstream headers converts to 429 with ten-minute fallback", (status) => {
+    const response = redactUpstreamError(
+      new Response("upstream echo test-secret-upstream", {
+        status,
+        headers: { "retry-after": "soon", "retry-after-ms": "NaN" },
+      }),
+      ERROR_MESSAGE,
+      NOW,
+    )
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get("retry-after")).toBe("600")
+    expect(response.headers.get("retry-after-ms")).toBe("600000")
+    expect(onlyRetryHeaders(response)).toEqual(["content-type", "retry-after", "retry-after-ms"])
+  })
+
+  test.each([429, 502, 504])("%s preserves valid upstream retry headers below the default", (status) => {
+    const response = redactUpstreamError(
+      new Response("upstream echo test-secret-upstream", {
+        status,
+        headers: { "retry-after": "60", "retry-after-ms": "60000" },
+      }),
+      ERROR_MESSAGE,
+      NOW,
+    )
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get("retry-after")).toBe("60")
+    expect(response.headers.get("retry-after-ms")).toBe("60000")
+    expect(onlyRetryHeaders(response)).toEqual(["content-type", "retry-after", "retry-after-ms"])
+  })
+
+  test.each([502, 504])("%s without upstream headers converts to 429 with ten-minute fallback", (status) => {
     const response = redactUpstreamError(
       new Response("upstream echo test-secret-upstream", { status }),
       ERROR_MESSAGE,
@@ -49,12 +81,12 @@ describe("redactUpstreamError retry headers", () => {
     )
 
     expect(response.status).toBe(429)
-    expect(response.headers.get("retry-after")).toBe("300")
-    expect(response.headers.get("retry-after-ms")).toBe("300000")
+    expect(response.headers.get("retry-after")).toBe("600")
+    expect(response.headers.get("retry-after-ms")).toBe("600000")
     expect(onlyRetryHeaders(response)).toEqual(["content-type", "retry-after", "retry-after-ms"])
   })
 
-  test("429 with overflowing numeric retry headers treats them as invalid and emits the five-minute fallback", () => {
+  test("429 with overflowing numeric retry headers treats them as invalid and emits the ten-minute fallback", () => {
     const overflow = "9".repeat(400)
     const response = redactUpstreamError(
       new Response("upstream echo test-secret-upstream", {
@@ -66,12 +98,12 @@ describe("redactUpstreamError retry headers", () => {
     )
 
     expect(response.status).toBe(429)
-    expect(response.headers.get("retry-after")).toBe("300")
-    expect(response.headers.get("retry-after-ms")).toBe("300000")
+    expect(response.headers.get("retry-after")).toBe("600")
+    expect(response.headers.get("retry-after-ms")).toBe("600000")
     expect(onlyRetryHeaders(response)).toEqual(["content-type", "retry-after", "retry-after-ms"])
   })
 
-  test.each([502, 504])("%s with overflowing numeric retry headers converts to 429 and emits the five-minute fallback", (status) => {
+  test.each([502, 504])("%s with overflowing numeric retry headers converts to 429 and emits the ten-minute fallback", (status) => {
     const overflow = "9".repeat(400)
     const response = redactUpstreamError(
       new Response("upstream echo test-secret-upstream", {
@@ -83,8 +115,8 @@ describe("redactUpstreamError retry headers", () => {
     )
 
     expect(response.status).toBe(429)
-    expect(response.headers.get("retry-after")).toBe("300")
-    expect(response.headers.get("retry-after-ms")).toBe("300000")
+    expect(response.headers.get("retry-after")).toBe("600")
+    expect(response.headers.get("retry-after-ms")).toBe("600000")
     expect(onlyRetryHeaders(response)).toEqual(["content-type", "retry-after", "retry-after-ms"])
   })
 
