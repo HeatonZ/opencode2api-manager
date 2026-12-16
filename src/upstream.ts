@@ -29,6 +29,8 @@ const MONTHS: Record<string, number> = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4,
 
 /** 冷却/重试头的绝对上限：1 小时。 */
 export const MAX_RETRY_AFTER_MS = 3_600_000
+/** 上游未给出可用重试时间时明确写给 Magpie 的默认值：5 分钟。 */
+export const DEFAULT_RETRY_AFTER_MS = 300_000
 
 function validObsoleteDate(value: string, timestamp: number): boolean {
   if (!Number.isFinite(timestamp)) return false
@@ -76,34 +78,13 @@ export function parseRetryAfterMs(headers: Headers, now = Date.now()): number | 
   return null
 }
 
-function asRateLimit(response: Response): Response {
-  const headers = new Headers(response.headers)
-  headers.set("retry-after", "3600")
-  headers.set("retry-after-ms", "3600000")
-  return new Response(response.body, { status: 429, statusText: "Too Many Requests", headers })
+function setDefaultRetryHeaders(headers: Headers): void {
+  headers.set("retry-after", String(DEFAULT_RETRY_AFTER_MS / 1000))
+  headers.set("retry-after-ms", String(DEFAULT_RETRY_AFTER_MS))
 }
 
-export function isFreeModel(model: { id?: unknown; cost?: unknown } | null | undefined): boolean {
-  const id = typeof model?.id === "string" ? model.id.trim() : ""
-  if (/(^|[^a-z])big[-\s]?pickle([^a-z]|$)/i.test(id)) return true
-  const cost = model?.cost
-  if (cost == null) return true
-  if (typeof cost !== "object" || Array.isArray(cost)) return false
-  return Object.values(cost as Record<string, unknown>).every((price) => {
-    if (price === null || price === "") return true
-    if (typeof price === "number") return Number.isFinite(price) && price === 0
-    if (typeof price === "string") {
-      const value = price.trim()
-      return value !== "" && NUMBER.test(value) && Number(value) === 0
-    }
-    return false
-  })
-}
-
-export function capRetryHeaders(response: Response, now = Date.now()): Response {
-  if (response.status === 502 || response.status === 504) return asRateLimit(response)
-  if (response.status !== 429) return response
-  const headers = new Headers(response.headers)
+/** 按既有规则封顶重试头；返回是否改动过 header。 */
+function capRetryHeaderValues(headers: Headers, now: number): boolean {
   let changed = false
   for (const [header, cap] of [["retry-after", 3600], ["retry-after-ms", 3600000]] as const) {
     const raw = headers.get(header)
@@ -127,27 +108,67 @@ export function capRetryHeaders(response: Response, now = Date.now()): Response 
     }
   }
   return changed
+}
+
+function isValidRetryHeader(header: string, raw: string | null, now: number): raw is string {
+  if (raw === null) return false
+  const singleHeader = new Headers()
+  singleHeader.set(header, raw.trim())
+  return parseRetryAfterMs(singleHeader, now) !== null
+}
+
+function asRateLimit(response: Response, now: number): Response {
+  const headers = new Headers(response.headers)
+  capRetryHeaderValues(headers, now)
+  if (parseRetryAfterMs(headers, now) === null) setDefaultRetryHeaders(headers)
+  return new Response(response.body, { status: 429, statusText: "Too Many Requests", headers })
+}
+
+export function isFreeModel(model: { id?: unknown; cost?: unknown } | null | undefined): boolean {
+  const id = typeof model?.id === "string" ? model.id.trim() : ""
+  if (/(^|[^a-z])big[-\s]?pickle([^a-z]|$)/i.test(id)) return true
+  const cost = model?.cost
+  if (cost == null) return true
+  if (typeof cost !== "object" || Array.isArray(cost)) return false
+  return Object.values(cost as Record<string, unknown>).every((price) => {
+    if (price === null || price === "") return true
+    if (typeof price === "number") return Number.isFinite(price) && price === 0
+    if (typeof price === "string") {
+      const value = price.trim()
+      return value !== "" && NUMBER.test(value) && Number(value) === 0
+    }
+    return false
+  })
+}
+
+export function capRetryHeaders(response: Response, now = Date.now()): Response {
+  if (response.status === 502 || response.status === 504) return asRateLimit(response, now)
+  if (response.status !== 429) return response
+  const headers = new Headers(response.headers)
+  return capRetryHeaderValues(headers, now)
     ? new Response(response.body, { status: response.status, statusText: response.statusText, headers })
     : response
 }
 
 /**
- * 把上游错误响应替换成固定 JSON 错误：保留状态码（502/504 先按既有规则转成 429 并带 3600 秒
- * 重试头，429 的 Retry-After 封顶 3600 秒），只有 429 保留封顶后的重试头，
+ * 把上游错误响应替换成固定 JSON 错误：保留状态码（502/504 先转成 429），429 只保留可解析且封顶
+ * 3600 秒的重试头；上游没给或值无效时明确写 300 秒 / 300000 毫秒，不依赖 Magpie 默认值。
  * 绝不透传上游 body 或其它 header（上游错误常回显提交的凭据）。调用方只给固定错误消息。
  */
 export function redactUpstreamError(response: Response, message: string, now = Date.now()): Response {
   const capped = capRetryHeaders(response, now)
   const headers = new Headers({ "content-type": "application/json" })
   if (capped.status === 429) {
+    let copied = false
     for (const header of ["retry-after", "retry-after-ms"]) {
       const raw = capped.headers.get(header)
-      const value = raw === null ? null : raw.trim()
-      // 只复制格式合法的重试头，避免把上游任意 header 内容当成 Retry-After 透传。
-      if (value !== null && (NUMBER.test(value) || (header === "retry-after" && (HTTP_DATE.test(value) || OBS_DATE.test(value))))) {
-        headers.set(header, value)
+      // 只复制可解析的重试头，避免把上游任意 header 内容当成 Retry-After 透传。
+      if (isValidRetryHeader(header, raw, now)) {
+        headers.set(header, raw.trim())
+        copied = true
       }
     }
+    if (!copied) setDefaultRetryHeaders(headers)
   }
   try {
     void capped.body?.cancel().catch(() => {})
