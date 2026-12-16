@@ -223,6 +223,11 @@ export function createAggregateProvider(ctx: AggregateProviderContext): Aggregat
     const deadline = AbortSignal.timeout(discoveryTimeoutMs)
     const effective = signal ? AbortSignal.any([signal, deadline]) : deadline
     const results = await mapBounded(candidates, concurrency, (entry) => discover(entry, effective))
+    if (signal?.aborted) {
+      const abort = new Error("Model discovery aborted")
+      abort.name = "AbortError"
+      throw abort
+    }
     const catalog: Record<string, ProviderModel> = Object.create(null)
     const availability = new Map<string, Set<string>>()
     let succeeded = 0
@@ -362,13 +367,28 @@ export function createAggregateProvider(ctx: AggregateProviderContext): Aggregat
     }
 
     const model = await readRequestedModel(source, init)
+    // A stream can be consumed once. If the request body is a stream, there is
+    // no safe retry; fail on the first candidate instead of sending an empty or
+    // used body and wrongly cooling instances that never saw the request.
+    const replayable = !(init.body instanceof ReadableStream) && !(init.body === undefined && source?.body != null)
+    const ordered = orderCandidates(model, ready)
+    const attempts = replayable ? ordered : ordered.slice(0, 1)
     let lastResponse: Response | null = null
-    for (const entry of orderCandidates(model, ready)) {
+    for (const entry of attempts) {
       const started = now()
+      const target = new URL(`${entry.endpoint}${path}${url.search}`)
+      let request: Request
+      try {
+        request = buildUpstreamRequest(target, method, entry.apiKey, source, init)
+      } catch {
+        // The request could not be constructed (for example a consumed body);
+        // this instance was never contacted, so do not cool it.
+        log({ event: "upstream_request_invalid", instanceId: entry.id })
+        break
+      }
       let response: Response
       try {
-        const target = new URL(`${entry.endpoint}${path}${url.search}`)
-        response = await fetchImpl(buildUpstreamRequest(target, method, entry.apiKey, source, init))
+        response = await fetchImpl(request)
       } catch {
         noteFailure(entry.id, undefined)
         log({ event: "upstream_error", instanceId: entry.id, durationMs: now() - started })

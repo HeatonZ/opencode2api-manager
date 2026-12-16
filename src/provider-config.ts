@@ -9,7 +9,9 @@
  */
 import fs from "node:fs"
 import path from "node:path"
+import os from "node:os"
 import crypto from "node:crypto"
+import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { REGISTRY, REGISTRY_BY_ID } from "./registry"
 
@@ -20,20 +22,39 @@ export const PROVIDER_STATE_ENV = "OPENCODE2API_MANAGER_PROVIDER_STATE"
 /**
  * Default path for the provider config.
  *
- * Installed under Magpie's plugins/node_modules/<package>/src, the file goes to
- * the Magpie config root next to the plugins directory (e.g.
- * /config/magpie/opencode2api-manager/provider-config.json) so that plugin
- * updates/reinstalls under node_modules cannot wipe the 16 saved keys.
- * Running from a checkout keeps the old data/provider-config.json location.
+ * Installed under a node_modules tree (e.g. Magpie's
+ * plugins/node_modules/<package>/src), the file goes to the config root outside
+ * node_modules (e.g. /config/magpie/opencode2api-manager/provider-config.json
+ * or /opt/magpie/opencode2api-manager/provider-config.json) so plugin
+ * updates/reinstalls cannot wipe the 16 saved keys. Running from a checkout
+ * keeps the old data/provider-config.json location.
  */
 export function defaultProviderConfigPath(moduleDir: string = HERE): string {
   const parts = moduleDir.split(/[\\/]+/)
-  const pluginsIndex = parts.lastIndexOf("plugins")
-  if (pluginsIndex > 0 && parts[pluginsIndex + 1] === "node_modules" && parts[pluginsIndex + 2]) {
-    const configRoot = parts.slice(0, pluginsIndex).join(path.sep) || path.sep
+  const modulesIndex = parts.lastIndexOf("node_modules")
+  if (modulesIndex > 0 && parts[modulesIndex + 1]) {
+    const rootEnd = parts[modulesIndex - 1] === "plugins" ? modulesIndex - 1 : modulesIndex
+    const configRoot = parts.slice(0, rootEnd).join(path.sep) || path.sep
     return path.join(configRoot, "opencode2api-manager", "provider-config.json")
   }
   return path.join(moduleDir, "..", "data", "provider-config.json")
+}
+
+/** Best-effort owner-only file permissions: POSIX 0600, Windows icacls ownership. */
+function hardenFilePermissions(file: string): void {
+  try {
+    fs.chmodSync(file, 0o600)
+  } catch {}
+  if (process.platform !== "win32") return
+  try {
+    const user = os.userInfo().username
+    if (!user) return
+    spawnSync("icacls", [file, "/inheritance:r", "/grant:r", `${user}:F`], {
+      stdio: "ignore",
+      windowsHide: true,
+      timeout: 5000,
+    })
+  } catch {}
 }
 
 export const DEFAULT_PROVIDER_CONFIG_PATH = defaultProviderConfigPath()
@@ -118,11 +139,34 @@ export class ProviderConfigStore {
   private readonly filePath: string | null
   private current: ProviderConfigEntry[]
   private issues: string[]
+  private stamp = ""
 
   constructor(opts: { path?: string | null } = {}) {
     this.filePath = opts.path ?? null
     this.current = defaultProviderConfigs()
     this.issues = []
+    this.load()
+  }
+
+  private fileStamp(): string {
+    if (!this.filePath) return ""
+    try {
+      const stat = fs.statSync(this.filePath)
+      return `${stat.mtimeMs}:${stat.size}`
+    } catch {
+      return ""
+    }
+  }
+
+  /** Reload when another process/instance saved the file since our last read. */
+  private reloadIfChanged(): void {
+    if (!this.filePath) return
+    const stamp = this.fileStamp()
+    if (stamp === this.stamp) return
+    if (!stamp) {
+      this.stamp = ""
+      return
+    }
     this.load()
   }
 
@@ -136,27 +180,33 @@ export class ProviderConfigStore {
   }
 
   entries(): readonly ProviderConfigEntry[] {
+    this.reloadIfChanged()
     return this.current
   }
 
   /** 读取时被拒绝的条目说明（已脱敏，可用于界面展示）。 */
   problems(): readonly string[] {
+    this.reloadIfChanged()
     return this.issues
   }
 
   redacted(): RedactedProviderConfig[] {
+    this.reloadIfChanged()
     return this.current.map(redactProviderConfig)
   }
 
   /** enabled 且有 key 的实例，按 registry 顺序。 */
   usable(): ProviderConfigEntry[] {
+    this.reloadIfChanged()
     return this.current.filter((entry) => entry.enabled && entry.apiKey !== "")
   }
 
   private load(): void {
     this.current = defaultProviderConfigs()
     this.issues = []
-    if (!this.filePath || !fs.existsSync(this.filePath)) return
+    const stamp = this.fileStamp()
+    this.stamp = stamp
+    if (!this.filePath || !stamp) return
     let parsed: unknown
     try {
       parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8"))
@@ -225,6 +275,7 @@ export class ProviderConfigStore {
    * 任意条目非法时整体拒绝，不产生部分写入。
    */
   applyPatch(configs: unknown): RedactedProviderConfig[] {
+    this.reloadIfChanged()
     if (!Array.isArray(configs)) throw new ProviderConfigError("configs 必须是数组")
     if (configs.length > REGISTRY.length) throw new ProviderConfigError("configs 最多 16 条")
     const next = this.current.map((entry) => ({ ...entry }))
@@ -289,10 +340,18 @@ export class ProviderConfigStore {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 })
       const tmp = `${this.filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`
       try {
-        fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
-        try { fs.chmodSync(tmp, 0o600) } catch {}
+        const bytes = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, "utf8")
+        const fd = fs.openSync(tmp, "w", 0o600)
+        try {
+          fs.writeFileSync(fd, bytes)
+          try { fs.fsyncSync(fd) } catch {}
+        } finally {
+          fs.closeSync(fd)
+        }
+        hardenFilePermissions(tmp)
         fs.renameSync(tmp, this.filePath)
-        try { fs.chmodSync(this.filePath, 0o600) } catch {}
+        hardenFilePermissions(this.filePath)
+        this.stamp = this.fileStamp()
       } catch (err) {
         try { fs.rmSync(tmp, { force: true }) } catch {}
         throw err

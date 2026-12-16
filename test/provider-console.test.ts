@@ -333,7 +333,7 @@ describe("real provider console rendering regressions", () => {
 
 describe("README documents the provider configuration positioning", () => {
   test("version, bridge read and the no-forwarding boundary are stated", () => {
-    expect(readme).toContain("0.4.0")
+    expect(readme).toContain("0.5.0")
     expect(readme).toContain("更新切换时的端口重试")
     expect(readme).toContain("15 秒")
     expect(readme).toContain("providers:list")

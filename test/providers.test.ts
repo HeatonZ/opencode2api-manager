@@ -158,9 +158,27 @@ describe("provider config store", () => {
     const installed = defaultProviderConfigPath("/config/magpie/plugins/node_modules/opencode2api-manager/src")
       .replaceAll("\\", "/")
     expect(installed).toBe("/config/magpie/opencode2api-manager/provider-config.json")
+    const otherLayout = defaultProviderConfigPath("/opt/magpie/node_modules/opencode2api-manager/src")
+      .replaceAll("\\", "/")
+    expect(otherLayout).toBe("/opt/magpie/opencode2api-manager/provider-config.json")
     expect(defaultProviderConfigPath(path.join("F:", "checkout", "src"))).toBe(
       path.join("F:", "checkout", "src", "..", "data", "provider-config.json"),
     )
+  })
+
+  test("another store/process sees saved changes after the file changes", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "o2a-reload-"))
+    const file = path.join(dir, "provider-config.json")
+    try {
+      const pageStore = new ProviderConfigStore({ path: file })
+      const providerStore = new ProviderConfigStore({ path: file })
+      expect(providerStore.usable()).toEqual([])
+      pageStore.applyPatch([{ id: "my-1", endpoint: "http://one.test/v1", apiKey: "sk-reloaded", enabled: true }])
+      expect(providerStore.entries().find((e) => e.id === "my-1")?.apiKey).toBe("sk-reloaded")
+      expect(providerStore.usable().map((e) => e.id)).toEqual(["my-1"])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test("demo/memory store never writes a file", () => {
@@ -302,6 +320,35 @@ describe("aggregate provider", () => {
     expect(calls).toBe(2)
     expect(aggregate.cooldownUntil("my-1")).toBe(1_000_000 + 3_600_000)
     expect(aggregate.lastSuccessAt("my-2")).toBe(1_000_000)
+  })
+
+  test("non-replayable stream body is not retried and never cools an untouched instance", async () => {
+    let calls = 0
+    const aggregate = createAggregateProvider({
+      configs: () => [
+        entryOf("my-1", "http://one.test/v1", "sk-one"),
+        entryOf("my-2", "http://two.test/v1", "sk-two"),
+      ],
+      fetchImpl: async () => {
+        calls++
+        return new Response("limited", { status: 429, headers: { "retry-after": "60" } })
+      },
+    })
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ model: "m" })))
+        controller.close()
+      },
+    })
+    const response = await aggregate.fetch("http://opencode2api.local/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: stream as unknown as BodyInit,
+    })
+    expect(response.status).toBe(429)
+    expect(calls).toBe(1)
+    expect(aggregate.cooldownUntil("my-1")).toBeDefined()
+    expect(aggregate.cooldownUntil("my-2")).toBeUndefined()
   })
 
   test("all candidates failing returns a capped 429, and body streaming is not retried", async () => {

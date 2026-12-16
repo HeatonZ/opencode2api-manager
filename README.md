@@ -6,10 +6,11 @@ Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.5.0**）。Magpie 中*
 
 - **一个供应商**：`index.ts` 命名导出 `Opencode2apiManagerPage`（页面服务）和 `Opencode2apiProvider`（唯一供应商工厂），不导出 `default`。`Opencode2apiProvider` 返回 `config`、`auth`、`provider.models` 三个 hooks，provider id / 名称都是 `opencode2api`。
 - **16 个实例集中配置**：插件页面的「聚合供应商配置」区域有 16 行，每行可改 endpoint、填/换/清空 API key、启用或禁用。保存后立即生效，后端同时失效模型缓存。
-- **按模型路由**：模型发现并发查询所有 enabled 且有 key 的实例，只保留免费模型（含 `big-pickle`），按模型 ID 去重并缓存 30 秒；聊天请求按请求体里的 `model` 选支持该模型的实例，优先未冷却、最近成功更早的实例。
+- **按模型路由**：模型发现并发查询所有 enabled 且有 key 的实例，只保留免费模型（含 `big-pickle`），按模型 ID 去重并缓存 30 秒；聊天请求按请求体里的 `model` 选支持该模型的实例，优先未冷却、最近成功更早的实例。若已知支持该模型的实例都失败，会继续按顺序尝试其他 enabled 实例（每个实例仍只用它自己的 key）；请求体为不可重放的流时只尝试第一个候选，不重试，也不会把未收到请求的实例标成冷却。
 - **冷却与切换**：429 按 `Retry-After`（秒数/HTTP-date，封顶 3600 秒，缺失默认 60 秒）冷却；502/504 默认冷却 3600 秒；网络错误和临时 5xx 冷却 30 秒。只在还没返回响应前换下一个实例重试；流式响应一旦返回不再重试。全部不可用时返回 429 并带封顶的 `retry-after`。
 - **Magpie 登录 key 只是本地占位**：在 Magpie 的 `opencode2api` 供应商登录界面填任意非空“本地访问 key”即可（例如 `local`）。这个 key 只用于让 Magpie 认为已登录，绝不会发往任何上游；真正发往 16 个实例的 Bearer 始终取自插件配置里对应实例的 key。
-- **凭据保存**：真实模式持久化到插件配置数据文件（开发检出为 `data/provider-config.json`；经 Magpie 安装时放在插件目录外的 Magpie 配置根下，例如 `/config/magpie/opencode2api-manager/provider-config.json`，避免更新/重装 `node_modules` 时丢 key；可用 `OPENCODE2API_MANAGER_PROVIDER_STATE` 覆盖路径）。文件权限尽力设为 `0600`，目录不存在会创建。API 与页面只返回脱敏视图（`hasKey` + 后 4 位 `keyHint`），不回显完整 key；key 不写入日志、错误文本或 manager 状态。演示模式下配置只在内存里，不读取真实配置文件。
+- **配置重读**：每次读取/请求前按文件 mtime+大小检测变化，页面保存后同一进程立即失效模型缓存；若页面服务和供应商 hooks 分属不同进程/模块实例，下一次读取会从文件重新加载，不会静默使用旧配置。
+- **凭据保存**：真实模式持久化到插件配置数据文件（开发检出为 `data/provider-config.json`；经 Magpie 安装时放在插件目录外的 Magpie 配置根下，例如 `/config/magpie/opencode2api-manager/provider-config.json`，避免更新/重装 `node_modules` 时丢 key；可用 `OPENCODE2API_MANAGER_PROVIDER_STATE` 覆盖路径）。文件权限尽力设为 `0600`（POSIX 用 chmod，Windows 尽力用 icacls 移除继承并只授予当前用户；权限加固失败时不阻断保存，但会在已知缺口里说明）。目录不存在会创建；写入走临时文件 + fsync + rename。API 与页面只返回脱敏视图（`hasKey` + 后 4 位 `keyHint`），不回显完整 key；key 不写入日志、错误文本或 manager 状态。演示模式下配置只在内存里，不读取真实配置文件。
 - **旧插件关系**：旧 `opencode2api-cooldown` 插件注册的是 16 个 `opencode2api-*` provider ID，本插件只注册一个 `opencode2api`，ID 不冲突，可保留也可按需禁用。本插件已包含同样的免费模型过滤和 429/502/504 冷却处理，切到本插件后行为一致。
 - **页面只读部分**：保留实例分组、只读 `/healthz` 巡检、recovery sidecar 只读状态、审计（隐藏重启/停用事件）。不保存任何重启/停用/自动重启控件；后端 `/api/restart` 等旧 API 仍在但 UI 不调用，真实驱动仍是 `disabled`，`/api/restart` 返回 `409 driver_unavailable`。`providers:list` 仍用于显示 Magpie 里 `opencode2api` 的连接状态，缺失时显示“状态未知”，不编造。
 
@@ -34,7 +35,7 @@ Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.5.0**）。Magpie 中*
 cd F:\code\opencode2api-instance-manager
 bun install                      # 仅 devDependencies：bun-types、typescript
 bun run typecheck                # tsc --noEmit
-bun test                         # 121 pass / 0 fail（11 个测试文件）
+bun test                         # 123 pass / 0 fail（11 个测试文件）
 bun run demo                     # 演示模式：http://127.0.0.1:14327/
 bun run start                    # 真实模式：http://127.0.0.1:14327/
 OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start # 显式启用只读探针
@@ -81,7 +82,7 @@ Magpie 更新插件时，新进程可能早于旧进程释放 `14327`。页面�
 
 ## 测试
 
-`bun test`：**121 pass / 0 fail**（11 个测试文件）。
+`bun test`：**123 pass / 0 fail**（11 个测试文件）。
 
 `bun run typecheck`：`tsc --noEmit` 通过。
 
@@ -96,4 +97,5 @@ Magpie 更新插件时，新进程可能早于旧进程释放 `14327`。页面�
 - 不支持跨实例合并同名模型的不同参数或按额度/延迟做精细加权；只做了“支持该模型的实例优先、未冷却优先、最近成功更早优先”。
 - 健康页不探测页面里覆盖后的 endpoint；真实实例 key 和配置需要用户自己在插件页面填写，未在仓库包含任何真实 key。
 - 仅支持 API key 的 opencode2api 实例；旧的 OAuth/其他鉴权形态不在本插件范围内。
-- `provider-config.json` 是本地明文 JSON（依赖本机文件权限保护）；如需更强隔离请使用系统磁盘加密或严格的用户目录 ACL。
+- `provider-config.json` 是本地明文 JSON（依赖本机文件权限保护）；Windows 上 chmod 不生效，插件会尽力用 icacls 收紧，但无法保证在所有文件系统/权限模型下都只允许当前用户读取；如需更强隔离请使用系统磁盘加密或严格的用户目录 ACL。
+- 页面/API 会原样显示 endpoint URL；不要把 token 等秘密塞进 endpoint 的路径或子域名（URL 凭据、query、fragment 已被拒绝）。
