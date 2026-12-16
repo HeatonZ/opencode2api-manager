@@ -195,7 +195,8 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
         // 只有 null Origin 的 API 响应带 CORS；HTML、静态资源与非 null 来源一律不发 ACAO。
         if (isApi && nullOrigin) apiCors = { "Access-Control-Allow-Origin": "null", "Vary": "Origin" }
 
-        if (isApi && method === "OPTIONS") {
+        // 预检只对 /api/* 生效；裸 /api 不是可调用的 API 路径，走下面的 403。
+        if (method === "OPTIONS" && pathname.startsWith("/api/")) {
           if (!nullOrigin && !originAllowed(req, requestOrigin)) {
             return errorResponse(403, "preflight_blocked", "不提供跨域预检")
           }

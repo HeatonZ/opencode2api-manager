@@ -23,6 +23,21 @@ afterAll(async () => {
 
 const api = (pathname: string, init: RequestInit = {}) => fetch(`${origin}${pathname}`, init)
 
+/** 把 CSP 头拆成 directive -> 值列表，便于精确断言而不是只做子串匹配。 */
+const cspDirectives = (header: string): Map<string, string[]> => {
+  const directives = new Map<string, string[]>()
+  for (const part of header.split(";")) {
+    const directive = part.trim()
+    if (!directive) continue
+    const [name, ...values] = directive.split(/\s+/)
+    directives.set(name, values)
+  }
+  return directives
+}
+
+/** Magpie 宿主把插件页面挂在带前缀的路径下，UI 必须以该前缀为文档基准解析。 */
+const PREFIXED_BASE_PATH = "/_magpie/plugin/test/_magpie/service/"
+
 describe("local HTTP security", () => {
   test("HTML injects the session token and loads inside Magpie's sandboxed frame", async () => {
     const res = await api("/")
@@ -32,6 +47,16 @@ describe("local HTTP security", () => {
     expect(csp).toContain("default-src 'self'")
     expect(csp).not.toContain("*")
     expect(csp).not.toContain("wails://localhost")
+    const directives = cspDirectives(csp)
+    expect(directives.get("default-src")).toEqual(["'self'"])
+    expect(directives.get("script-src")).toEqual(["'self'", "'unsafe-inline'"])
+    expect(directives.get("connect-src")).toEqual(["'self'"])
+    expect(directives.get("img-src")).toEqual(["'self'", "data:"])
+    // frame-ancestors 只允许本机 Magpie 的 Wails 来源与自身，不含通配符或其它宿主
+    expect(directives.get("frame-ancestors")).toEqual(["'self'", "http://wails.localhost"])
+    expect(directives.get("frame-ancestors")).toHaveLength(2)
+    expect(csp).not.toMatch(/wails:\/\//i)
+    expect(csp).not.toMatch(/https?:\/\/(?:localhost|\[::1\]|127(?:\.\d{1,3}){3})(?::\d+)?(?:\/|$)/i)
     const frameAncestors = csp.split(";").map((directive) => directive.trim()).find((directive) => directive.startsWith("frame-ancestors "))
     expect(frameAncestors).toBe("frame-ancestors 'self' http://wails.localhost")
     const html = await res.text()
@@ -60,7 +85,8 @@ describe("local HTTP security", () => {
     expect((await api("/styles.css", { method: "OPTIONS", headers: { Origin: "null" } })).status).toBe(403)
   })
 
-  test("UI subresources and API calls stay relative for sandboxed or prefixed page paths", async () => {
+  test("UI subresources and API calls stay relative under Magpie's plugin prefix", async () => {
+    const base = new URL(PREFIXED_BASE_PATH, origin)
     const html = await (await api("/")).text()
     expect(html).toContain('href="styles.css"')
     expect(html).toContain('src="icon.svg"')
@@ -68,6 +94,23 @@ describe("local HTTP security", () => {
     for (const asset of ["app.js", "styles.css", "icon.svg"]) {
       expect(html).not.toContain(`"/${asset}"`)
     }
+    // 从 HTML 里取出真实引用，按前缀 base 解析；任何逃出前缀的写法都会失败。
+    const refs = [...html.matchAll(/\b(?:href|src)="([^"]*)"/g)].map((match) => match[1])
+    for (const asset of ["icon.svg", "styles.css", "app.js"]) {
+      expect(refs).toContain(asset)
+      const resolved = new URL(asset, base)
+      expect(resolved.origin).toBe(origin)
+      expect(resolved.pathname).toBe(`${PREFIXED_BASE_PATH}${asset}`)
+    }
+    for (const ref of refs) {
+      // 根相对路径或绝对 URL 会在前缀下解析到错误位置，必须在 html 中消失
+      expect(ref.startsWith("/")).toBe(false)
+      expect(ref).not.toMatch(/^[a-z][a-z0-9+.-]*:/i)
+      const resolved = new URL(ref, base)
+      expect(resolved.origin).toBe(origin)
+      expect(resolved.pathname.startsWith(PREFIXED_BASE_PATH)).toBe(true)
+    }
+
     const js = await (await api("/app.js")).text()
     const calls = [...js.matchAll(/\bapi\("([^"]+)"/g)].map((match) => match[1])
     expect(calls.length).toBeGreaterThan(0)
@@ -80,8 +123,16 @@ describe("local HTTP security", () => {
       "api/settings/instance-auto",
       "api/settings/instance-disabled",
     ]))
+    // 页面在前缀下加载时，app.js 里的相对 fetch 会按文档基准解析到 <前缀>/api/*
+    const pageUrl = base.href.endsWith("/") ? base : new URL(`${base.href}/`)
+    expect(new URL("api/state", pageUrl).pathname).toBe(`${PREFIXED_BASE_PATH}api/state`)
     for (const call of calls) {
-      expect(new URL(call, `${origin}/index.html`).pathname.startsWith("/api/")).toBe(true)
+      expect(call.startsWith("/")).toBe(false)
+      expect(call).not.toMatch(/^[a-z][a-z0-9+.-]*:/i)
+      const resolved = new URL(call, pageUrl)
+      expect(resolved.origin).toBe(origin)
+      expect(resolved.pathname.startsWith(`${PREFIXED_BASE_PATH}api/`)).toBe(true)
+      expect(resolved.pathname).toBe(`${PREFIXED_BASE_PATH}${call}`)
     }
   })
 
@@ -111,6 +162,21 @@ describe("local HTTP security", () => {
 
     // 其它 Origin 仍然不能预检
     expect((await api("/api/state", { method: "OPTIONS", headers: { Origin: "http://evil.example" } })).status).toBe(403)
+
+    // 预检只针对 /api/*：裸 /api（含 /api/）的 OPTIONS 不预检，直接 403
+    for (const pathname of ["/api", "/api/"]) {
+      const bare = await api(pathname, {
+        method: "OPTIONS",
+        headers: {
+          Origin: "null",
+          "Access-Control-Request-Method": "GET",
+          "Access-Control-Request-Headers": "x-manager-token",
+        },
+      })
+      expect(bare.status).toBe(403)
+      expect(bare.headers.get("access-control-allow-methods")).toBeNull()
+      expect(bare.headers.get("access-control-allow-headers")).toBeNull()
+    }
 
     // null Origin 的 API 请求仍然必须有令牌
     const noToken = await api("/api/state", { headers: { Origin: "null", "Sec-Fetch-Site": "cross-site" } })
