@@ -210,6 +210,10 @@ describe("reconstructCooling", () => {
       ],
       lifted: {},
     }
+    // The snapshot alone does reconstruct one cooling entry.
+    const snapshotOnly = { routes: snapshot.routes.slice(0, 1), lifted: {} }
+    expect(reconstructCooling(snapshotOnly as never, { allowlist: allow, nowMs: NOW + 500 }).length).toBe(1)
+    // A later success clears it.
     expect(reconstructCooling(snapshot as never, { allowlist: allow, nowMs: NOW + 2_000 }).length).toBe(0)
     const lifted = {
       routes: snapshot.routes.slice(0, 1),
