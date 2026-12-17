@@ -21,6 +21,13 @@ export type ProbeOutcome = "recovered" | "rate_limited" | "unauthorized" | "fail
 export interface RestEntry {
   key: string
   model: string
+  /**
+   * 触发这次冷却的模型提示，只来自 tries[].model（429 当场失败的真实请求模型）。
+   * 账号级 rest（key 无 /model）没有受影响模型时，用它来选探测模型；
+   * order[].model 只是路由表槽位模型（同一账号会出现多个不同值），绝不当提示。
+   * 拿不到就为空，调用方必须 fail-closed 跳过探测。
+   */
+  hintModel: string
   why: string
   by: string
   status: number
@@ -83,7 +90,7 @@ function toMs(value: unknown): number {
 function restsFromRoute(route: Record<string, unknown>): RestEntry[] {
   const out: RestEntry[] = []
   const routeTimeMs = toMs(route.time)
-  const consider = (raw: unknown, source: RestEntry["source"]) => {
+  const consider = (raw: unknown, source: RestEntry["source"], hintModel: string) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return
     const r = raw as Record<string, unknown>
     const key = r.key
@@ -94,11 +101,13 @@ function restsFromRoute(route: Record<string, unknown>): RestEntry[] {
     // The affected model is decided SOLELY by the rest KEY: a key without /model
     // is an ACCOUNT-level rest (any model can clear it), even if the try or rest
     // object carries a model label. Only a key that itself contains /model is a
-    // per-model rest.
+    // per-model rest. The triggering model is kept separately as a hint from
+    // tries only; order[].model is a routing-slot model, not a failure model.
     const model = modelOf(key)
     out.push({
       key,
       model,
+      hintModel,
       why: typeof r.why === "string" ? r.why : "",
       by: typeof r.by === "string" ? r.by : "",
       status,
@@ -111,14 +120,15 @@ function restsFromRoute(route: Record<string, unknown>): RestEntry[] {
     for (const raw of route.tries) {
       if (!raw || typeof raw !== "object") continue
       const t = raw as Record<string, unknown>
-      consider(t.rest, "try")
+      const hint = typeof t.model === "string" ? t.model.trim() : ""
+      consider(t.rest, "try", hint)
     }
   }
   if (Array.isArray(route.order)) {
     for (const raw of route.order) {
       if (!raw || typeof raw !== "object") continue
       const w = raw as Record<string, unknown>
-      consider(w.rest, "order")
+      consider(w.rest, "order", "")
     }
   }
   return out
@@ -194,8 +204,14 @@ export function reconstructCooling(
       const id = extractRestKey(ev.entry.key)
       if (!id || !allowlist.has(id)) continue
       const prev = current.get(ev.entry.key)
-      // Same key: a later rest (or a taller until) becomes the new generation.
-      if (!prev || ev.entry.untilMs >= prev.untilMs) current.set(ev.entry.key, ev.entry)
+      // Same key: a taller until is a new generation and replaces the entry
+      // (including its hint). An equal-until snapshot only fills a missing hint,
+      // so a later order[] snapshot never clobbers the try-origin hint.
+      if (!prev || ev.entry.untilMs > prev.untilMs) {
+        current.set(ev.entry.key, ev.entry)
+      } else if (ev.entry.untilMs === prev.untilMs && ev.entry.hintModel && !prev.hintModel) {
+        current.set(ev.entry.key, { ...prev, hintModel: ev.entry.hintModel })
+      }
     } else if (ev.type === "success") {
       const id = extractRestKey(ev.success.id)
       if (!id || !allowlist.has(id)) continue

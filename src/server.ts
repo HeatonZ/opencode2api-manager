@@ -20,7 +20,6 @@ import type { RemoteDriver, RecoveryPolicyConfig } from "./policy"
 import { CooldownService, type CooldownServiceOptions } from "./cooldown-service"
 import { startCooldownLoop, type CooldownLoop } from "./cooldown-loop"
 import { PROBE_INTERVAL_MS } from "./cooldown-recovery"
-import { createAccountProvider } from "./account-provider"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const UI_DIR = path.join(HERE, "..", "ui")
@@ -496,19 +495,11 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           } catch {}
         },
       } : undefined
-      const accountProvider = createAccountProvider({ configs: () => providerConfig.entries() })
       const serviceOpts: CooldownServiceOptions = {
         gatewayUrl: gateway,
         configs: () => providerConfig.entries(),
         fetchImpl: opts.fetchImpl,
         lockStore,
-        probeModelFor: async (id) => {
-          try {
-            const models = await accountProvider.models(id, { signal: AbortSignal.timeout(8_000) })
-            const first = Object.values(models)[0]
-            return first?.id ?? ""
-          } catch { return "" }
-        },
         onAudit: (event) => store.audit({ ...event, event: `cooldown_${event.event}` }),
       }
       return new CooldownService(serviceOpts)

@@ -190,10 +190,10 @@ describe("CooldownService unrest transport", () => {
     }
   })
 
-  test("account-level rest uses probeModelFor even when the triggering try carried a model", async () => {
+  test("account-level rest probes the triggering try model, not an arbitrary first model", async () => {
     const gw = await fakeGateway({
       trace: () => ({
-        routes: [{ time: new Date(NOW).toISOString(), tries: [{ id: "opencode2api@my-1", status: 429, model: "try-model-label", rest: {
+        routes: [{ time: new Date(NOW).toISOString(), tries: [{ id: "opencode2api@my-1", status: 429, model: "deepseek-v4.1-flash-free", rest: {
           key: "opencode2api@my-1", status: 429, until: new Date(NOW + 7_200_000).toISOString(),
         } }], order: [] }],
         lifted: {},
@@ -207,7 +207,6 @@ describe("CooldownService unrest transport", () => {
       const bodies: string[] = []
       const service = new CooldownService(opts({
         gatewayUrl: `http://127.0.0.1:${gw.port}`,
-        probeModelFor: async (id) => { expect(id).toBe("my-1"); return "big-pickle" },
         fetchImpl: (async (_input: RequestInfo | URL, init?: RequestInit) => {
           bodies.push(String(init?.body ?? ""))
           return new Response(JSON.stringify({ choices: [{ message: { content: "pong" } }] }), {
@@ -218,13 +217,15 @@ describe("CooldownService unrest transport", () => {
       const result = await service.runOnce()
       expect(result.probed).toBe(1)
       expect(result.lifted).toBe(1)
-      expect(bodies[0]).toContain("big-pickle")
+      expect(bodies.length).toBe(1)
+      expect(bodies[0]).toContain("deepseek-v4.1-flash-free")
+      expect(bodies[0]).not.toContain("big-pickle")
     } finally {
       await gw.close()
     }
   })
 
-  test("account-level rest with no discoverable model is skipped (no wrong-model probe)", async () => {
+  test("account-level rest with no triggering model hint is skipped (no probe)", async () => {
     const gw = await fakeGateway({
       trace: () => ({
         routes: [{ time: new Date(NOW).toISOString(), tries: [{ id: "opencode2api@my-1", status: 429, rest: {
@@ -238,13 +239,41 @@ describe("CooldownService unrest transport", () => {
       let fetchCalled = false
       const service = new CooldownService(opts({
         gatewayUrl: `http://127.0.0.1:${gw.port}`,
-        probeModelFor: async () => "",
         fetchImpl: (async () => { fetchCalled = true; return new Response("{}", { status: 200 }) }) as unknown as typeof fetch,
       }))
       const result = await service.runOnce()
+      expect(result.cooling).toBe(1)
       expect(result.probed).toBe(0)
       expect(result.lifted).toBe(0)
       expect(fetchCalled).toBe(false)
+    } finally {
+      await gw.close()
+    }
+  })
+
+  test("account-level rest hinted by a try refuses a mismatched probe override", async () => {
+    const gw = await fakeGateway({
+      trace: () => ({
+        routes: [{ time: new Date(NOW).toISOString(), tries: [{ id: "opencode2api@my-1", status: 429, model: "deepseek-v4.1-flash-free", rest: {
+          key: "opencode2api@my-1", status: 429, until: new Date(NOW + 7_200_000).toISOString(),
+        } }], order: [] }],
+        lifted: {},
+      }),
+      unrest: () => ({ status: 200, body: { lifted: true } }),
+    })
+    try {
+      const service = new CooldownService(opts({
+        gatewayUrl: `http://127.0.0.1:${gw.port}`,
+        probeModelOverride: "big-pickle",
+        fetchImpl: (async () => new Response(JSON.stringify({ choices: [{ message: { content: "pong" } }] }), {
+          status: 200, headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch,
+      }))
+      const result = await service.runOnce()
+      expect(result.probed).toBe(1)
+      expect(result.skipOverride).toBe(1)
+      expect(result.lifted).toBe(0)
+      expect(gw.calls.filter((c) => c.path === "/v1/magpie/unrest").length).toBe(0)
     } finally {
       await gw.close()
     }
@@ -296,38 +325,42 @@ describe("CooldownService unrest transport", () => {
     }
   })
 
-  test("reads cooling from the order[] snapshot when tries carry no rest (long cooldown survives the short trace window)", async () => {
+  test("order[] snapshot without a try-origin model hint is skipped (fail closed, no wrong-model probe)", async () => {
     const gw = await fakeGateway({
       trace: () => ({
         now: new Date(NOW).toISOString(),
         routes: [{
           time: new Date(NOW).toISOString(),
           tries: [],
-          order: [{
-            id: "opencode2api", provider: "opencode2api", who: "my-1", model: "deepseek-v4.1-flash-free",
-            rest: { key: "opencode2api@my-1", why: "rate", status: 429, by: "retry-after", until: new Date(NOW + 7_200_000).toISOString() },
-          }],
+          order: [
+            {
+              id: "opencode2api", provider: "opencode2api", who: "my-1", model: "deepseek-v4.1-flash-free",
+              rest: { key: "opencode2api@my-1", why: "rate", status: 429, by: "retry-after", until: new Date(NOW + 7_200_000).toISOString() },
+            },
+            {
+              id: "opencode2api", provider: "opencode2api", who: "my-1", model: "big-pickle",
+              rest: { key: "opencode2api@my-1", why: "rate", status: 429, by: "retry-after", until: new Date(NOW + 7_200_000).toISOString() },
+            },
+          ],
         }],
         lifted: {},
       }),
-      unrest: (_req, body) => {
-        expect(JSON.parse(body)).toEqual({ key: "opencode2api@my-1" })
-        return { status: 200, body: { lifted: true } }
-      },
+      unrest: () => ({ status: 200, body: { lifted: true } }),
     })
     try {
+      let fetchCalled = false
       const service = new CooldownService(opts({
         gatewayUrl: `http://127.0.0.1:${gw.port}`,
-        probeModelFor: async (id) => { expect(id).toBe("my-1"); return "big-pickle" },
-        fetchImpl: (async () => new Response(JSON.stringify({ choices: [{ message: { content: "pong" } }] }), {
+        fetchImpl: (async () => { fetchCalled = true; return new Response(JSON.stringify({ choices: [{ message: { content: "pong" } }] }), {
           status: 200, headers: { "content-type": "application/json" },
-        })) as unknown as typeof fetch,
+        }) }) as unknown as typeof fetch,
       }))
       const result = await service.runOnce()
       expect(result.cooling).toBe(1)
-      expect(result.probed).toBe(1)
-      expect(result.lifted).toBe(1)
-      expect(gw.calls.filter((c) => c.path === "/v1/magpie/unrest").length).toBe(1)
+      expect(result.probed).toBe(0)
+      expect(result.lifted).toBe(0)
+      expect(fetchCalled).toBe(false)
+      expect(gw.calls.filter((c) => c.path === "/v1/magpie/unrest").length).toBe(0)
     } finally {
       await gw.close()
     }

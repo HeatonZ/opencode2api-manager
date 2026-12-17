@@ -105,10 +105,8 @@ export interface CooldownServiceOptions {
   now?: () => number
   fetchImpl?: typeof fetch
   http?: GatewayHttp
-  /** 测试用：强制探测模型（与受影响模型不一致时守卫会禁止解除）。 */
+  /** 测试用：强制探测模型（与触发模型不一致时守卫会禁止解除）。 */
   probeModelOverride?: string
-  /** 账号级 rest（无 /model）用它选一个可用模型探测；返回空则跳过，不猜替身。 */
-  probeModelFor?: (instanceId: string) => Promise<string> | string
   /** 401 锁的持久化：读取/写入凭据指纹集合。 */
   lockStore?: {
     read(): Record<string, string>
@@ -186,13 +184,12 @@ export class CooldownService {
       return
     }
 
-    const affectedModel = entry.model
-    let probeModel = this.opts.probeModelOverride ?? affectedModel
-    if (!probeModel && this.opts.probeModelFor) {
-      // Account-level rest: discover the instance's own model rather than
-      // inventing a stand-in. Empty result means skip (fail closed).
-      probeModel = await this.opts.probeModelFor(id)
-    }
+    // Model-level rest: the affected model is in the rest key.
+    // Account-level rest: only the try that actually failed carries the model;
+    // without that hint we skip (fail closed) instead of probing an arbitrary
+    // model from /models that proves nothing about the failed one.
+    const triggerModel = entry.model || entry.hintModel
+    let probeModel = this.opts.probeModelOverride ?? triggerModel
     if (!probeModel) return
 
     const request = buildProbeRequest({ endpoint: config.endpoint, key: config.apiKey, model: probeModel })
@@ -233,10 +230,10 @@ export class CooldownService {
     }
     if (verdict.outcome !== "recovered") return
 
-    // Only the affected model's own answer proves its quota recovered.
-    if (!isRecoverableByProbe(probeModel, affectedModel)) {
+    // Only the triggering model's own answer proves its quota recovered.
+    if (!isRecoverableByProbe(probeModel, triggerModel)) {
       result.skipOverride++
-      this.audit({ level: "warn", event: "probe_recovered_skip_unrest_override", message: `${id} 替身模型探测成功，但不解除受影响模型的冷却`, details: { probeModel, affectedModel } })
+      this.audit({ level: "warn", event: "probe_recovered_skip_unrest_override", message: `${id} 替身模型探测成功，但不解除受影响模型的冷却`, details: { probeModel, affectedModel: triggerModel } })
       return
     }
 
