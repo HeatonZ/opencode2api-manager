@@ -369,7 +369,7 @@ describe("aggregate provider", () => {
     expect(aggregate.cooldownUntil("my-2")).toBeUndefined()
   })
 
-  test("all candidates failing returns a 429 with ten-minute default headers, and body streaming is not retried", async () => {
+  test("all candidates failing returns a 429 with two-hour default headers, and body streaming is not retried", async () => {
     const aggregate = createAggregateProvider({
       configs: () => [entryOf("my-1", "http://one.test/v1", "sk-one")],
       fetchImpl: async () => new Response("upstream", { status: 502 }),
@@ -380,8 +380,8 @@ describe("aggregate provider", () => {
       body: JSON.stringify({ model: "m" }),
     })
     expect(failed.status).toBe(429)
-    expect(failed.headers.get("retry-after")).toBe("600")
-    expect(failed.headers.get("retry-after-ms")).toBe("600000")
+    expect(failed.headers.get("retry-after")).toBe("7200")
+    expect(failed.headers.get("retry-after-ms")).toBe("7200000")
 
     let streams = 0
     const streaming = createAggregateProvider({

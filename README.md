@@ -1,6 +1,6 @@
 # opencode2api 单供应商 · 16 个账号（Magpie 插件）
 
-Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.6.2**）。Magpie 中**只有一个**供应商 `opencode2api`，但推荐登录 **16 个账号**，每个账号对应一个实例，可在 Magpie 分别登录、禁用/停用。16 个实例的 endpoint 和各自真实 API key 仍在插件页面「聚合供应商配置」的 16 行中集中维护，已保存的完整凭据不回显。
+Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.7.0**）。Magpie 中**只有一个**供应商 `opencode2api`，但推荐登录 **16 个账号**，每个账号对应一个实例，可在 Magpie 分别登录、禁用/停用。16 个实例的 endpoint 和各自真实 API key 仍在插件页面「聚合供应商配置」的 16 行中集中维护，已保存的完整凭据不回显。
 
 **账号身份用 Magpie 原生账号元数据**：登录时第一个提示「实例 ID（如 my-1）」填实例 ID，宿主把它存进 `auth.metadata.email`，账号显示名就是 `my-1`；第二个提示的本地占位 key 固定填 `local`。两者都不是上游 API key——真实 API key 只在插件页配置，`auth.key` 从不作为上游凭据。单实例账号只请求自己的实例，不跨实例路由或冷却切换，不共享 key、不转发到其他账号的实例、不执行远端重启或停用控制。
 
@@ -52,10 +52,23 @@ printf 'mir-8\nlocal\n' | magpie plugin login opencode2api --no-open
 
 - **单实例账号**：`auth.loader(getAuth)` 返回该实例配置 endpoint 作为真实可路由的 `baseURL`，不使用不可解析的 `opencode2api.local` 占位域名。默认 registry 的 NAS 内部主机名仍仅在 NAS 网络可解析，用户需按实际运行网络配置 endpoint。
 - **模型发现**：只查该账号实例的 `/models`，用该实例配置 key，10 秒超时，只保留免费模型（含 `big-pickle`），30 秒缓存；`refresh: true` 强制绕过缓存。配置 endpoint/key 变化后下一次发现不复用旧缓存，请求始终重新读取配置；禁用或清空 key 会拒绝请求，不接触其他实例。
-- **单实例 fetch**：清除 Cookie、其他 API key、Proxy-Authorization、Connection 点名头和逐跳头，只注入对应实例的 Bearer；校验 origin 和 endpoint 路径，禁止 URL 凭据；`redirect: "error"`、`credentials: "omit"`。不跨实例重试或冷却切换；429 的合法 Retry-After 封顶 3600 秒，502/504 转为 429 后按同一规则处理，缺失或值无效时明确写 `retry-after: 600` / `retry-after-ms: 600000`（10 分钟）。流式成功响应直接返回。
-- **旧聚合兼容**：只有本地占位 key 精确等于 `local`（且无有效 metadata）才用旧占位入口和 16 实例聚合发现；并发 ≤4、免费过滤/去重、缓存 30 秒，支持强制刷新。聊天按模型支持和冷却状态路由，各实例只用自己的 key；候选实例冷却：429 默认 60 秒（合法 Retry-After 封顶 3600 秒），502/504 默认 3600 秒，网络/临时 5xx 冷却 30 秒；最终返回给 Magpie 的重试头按下方错误脱敏规则，缺失/无效统一 10 分钟。可重放请求在响应返回前换候选，不可重放流只试一个候选。此模式仅为兼容，不是推荐的 16 账号语义。
-- **错误脱敏**：账号模式与旧聚合回退的最终非 2xx 响应都返回固定 JSON 错误（`{"error":{"message":"...","type":"upstream_error"}}`），状态码保留（502/504 转成 429）；429 只保留可解析并封顶 3600 秒的上游重试头，上游没给或值无效/不可解析时明确写 `retry-after: 600` 和 `retry-after-ms: 600000`（10 分钟），不依赖 Magpie 默认值；绝不透传上游 body 或其他 header。
+- **单实例 fetch**：清除 Cookie、其他 API key、Proxy-Authorization、Connection 点名头和逐跳头，只注入对应实例的 Bearer；校验 origin 和 endpoint 路径，禁止 URL 凭据；`redirect: "error"`、`credentials: "omit"`。不跨实例重试或冷却切换；429 的合法 Retry-After 封顶 7200 秒，502/504 转为 429 后按同一规则处理，缺失或值无效时明确写 `retry-after: 7200` / `retry-after-ms: 7200000`（2 小时）。流式成功响应直接返回。
+- **旧聚合兼容**：只有本地占位 key 精确等于 `local`（且无有效 metadata）才用旧占位入口和 16 实例聚合发现；并发 ≤4、免费过滤/去重、缓存 30 秒，支持强制刷新。聊天按模型支持和冷却状态路由，各实例只用自己的 key；候选实例内部冷却：429 默认 60 秒（合法 Retry-After 封顶 3600 秒），502/504 默认 3600 秒，网络/临时 5xx 冷却 30 秒；最终返回给 Magpie 的重试头按下方错误脱敏规则，缺失/无效统一 2 小时。可重放请求在响应返回前换候选，不可重放流只试一个候选。此模式仅为兼容，不是推荐的 16 账号语义。
+- **错误脱敏**：账号模式与旧聚合回退的最终非 2xx 响应都返回固定 JSON 错误（`{"error":{"message":"...","type":"upstream_error"}}`），状态码保留（502/504 转成 429）；429 只保留可解析并封顶 7200 秒的上游重试头，上游没给或值无效/不可解析时明确写 `retry-after: 7200` 和 `retry-after-ms: 7200000`（2 小时），不依赖 Magpie 默认值；绝不透传上游 body 或其他 header。
 - **配置重读**：存储按 mtime+大小重新加载，页面保存后聚合模型缓存立即失效；单账号发现按自己的 endpoint/key 检查缓存，不会混用其他账号凭据。
+
+## 冷却恢复探测（v0.7.0）
+
+Magpie 宿主对返回 429/502/504 的账号打内部冷却，默认 2 小时（见上方重试头)；冷却期间请求不再路由到该账号。插件在真实模式下每 **120 秒**（固定间隔，可经 `OPENCODE2API_MANAGER_GATEWAY_URL` 指向宿主网关，默认 `http://127.0.0.1:3425`）做一轮只读恢复探测：
+
+- **只看仍在冷却的账号**：裸 HTTP GET `/v1/magpie/trace`，从 `tries[].rest.key` 逐字重建冷却（只认 `opencode2api@<实例ID>` 且在 16 个白名单内，过期/已被后续成功或人工 lift 取消的跳过；`order[].rest` 是到达时快照，不算冷却起点）。读不到 trace 就 fail-closed：不探测、不解除。
+- **用实例自己的凭据探测受影响模型**：对每个冷却账号，用插件页集中配置的该实例 endpoint + 真实 key，对**导致冷却的那个模型**发一次真实小生成（`max_tokens: 8`）。HTTP 200 且返回有效 completion（`content` 或有效 `reasoning`）才算恢复；纯 200、HTML、空响应都不算。429 视为仍限流，5xx/网络错误短暂等待下一轮。
+- **精确解除**：只有探测模型与受影响模型一致时才 POST `/v1/magpie/unrest`，body 只有 `{"key":"<逐字的 rest key>"}`，绝不带 `all`。只有 HTTP 200 且 `lifted:true` 才记为成功；替身模型探测成功也**不**解除。
+- **不用浏览器通道**：unrest/trace 全走裸 `node:http`，只发 loopback 与最小头集，不带 `Origin`/`Referer`/`Sec-Fetch-*`（Bun/Node 的 `fetch` 会自动加 `sec-fetch-mode: cors`，被宿主判为浏览器请求 403）。403/不可达只记审计，不改登录状态。
+- **凭据失效保护**：探测返回 401 时锁定该实例的凭据指纹，停止自动探测直到配置里的 key 变化（指纹持久化在配置目录的 `cooldown-locks.json`，只存 SHA-256 指纹，不写明文）。
+- **单飞与生命周期**：全局串行，同一时刻只探测一个冷却账号，慢探测不重入；页面服务停止时定时器一并清理。演示模式强制关闭。
+
+这是把旧独立 recovery sidecar 的恢复能力内置到插件，不重启、不启停任何实例，也不改 Magpie 登录状态；旧 sidecar 容器仍保持停用。
 
 ## 凭据保存和 API
 
@@ -94,7 +107,7 @@ OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start
 
 ## 安装与交付边界
 
-仓库：`https://github.com/HeatonZ/opencode2api-manager`，产品版本见 `package.json`（**`0.6.2`**）。**本版尚未发布、未部署，未做真实宿主验收**。没有 push/合并/部署、替换或重启已安装插件，没有修改 NAS 或 Magpie 登录状态；未来部署/重载和账号迁移需另行授权。
+仓库：`https://github.com/HeatonZ/opencode2api-manager`，产品版本见 `package.json`（**`0.7.0`**）。**本版尚未发布、未部署，未做真实宿主验收**。没有 push/合并/部署、替换或重启已安装插件，没有修改 NAS 或 Magpie 登录状态；未来部署/重载和账号迁移需另行授权。
 
 - `index.ts` 仍只有两个命名函数导出 `Opencode2apiManagerPage`、`Opencode2apiProvider`，无 default；页面服务后台重试保留。
 - `magpie.page` 保留 `reads: ["providers:list"]`、`service: {port: 14327, option: "port"}`、keepAlive；无 `magpie.options.sites`，也无 `magpie.maxAccounts`（host 的 `maxAccounts` 是并发上限，不是账号数量）。
@@ -115,7 +128,7 @@ OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start
 
 - `test/accounts.test.ts`：`parseAccount` 的 metadata.email / `auth.email` / 旧 key 前缀识别、`local` 才回退聚合、无效 metadata 与 `my-1:` 被拒绝且不访问任何实例、登录 prompt 声明与 `validate`、无 `maxAccounts`、16 个账号 loader/独立 models（metadata 与旧 key 两路）、endpoint 与 key 隔离、缓存/刷新/配置变化、header 清理/Bearer、origin/路径校验、429 cap/502/504、账号模式与 `local` 回退的 400/401/429/502 脱敏。
 - `test/providers.test.ts`：唯一 provider/入口导出、配置持久化脱敏和原子拒绝、短 key 只给掩码的 `keyHintOf`、未知本地 key 被拒绝、旧聚合发现/路由/冷却、API token 门槛。
-- `test/upstream.test.ts`：429 无头/非法头/溢出超大数值及 502/504 转换均明确返回 600 / 600000，502/504 转换保留上游头且不凭空写重试头，非有限数值重试头被删除，合法上游重试头仍封顶 3600 秒。
+- `test/upstream.test.ts`：429 无头/非法头/溢出超大数值及 502/504 转换均明确返回 7200 / 7200000，502/504 转换保留上游头且不凭空写重试头，非有限数值重试头被删除，合法上游重试头仍封顶 7200 秒。
 - `test/provider-console.test.ts`：16 行配置渲染/保存、账号说明与新迁移命令（`printf 'my-1\nlocal\n'`、`--no-open`、`--account` 语义）、无 `maxAccounts`、供应商级 providers:list 容错、凭据不进 DOM、版本断言。
 - `test/page-service.test.ts` 与其他既有测试：后台端口重试、并发启动、HTTP/CORS/CSP、只读白名单探针、演示模式、recovery、持久化等。
 

@@ -17,6 +17,10 @@ import {
 import { sharedAggregateProvider } from "./providers"
 import type { AggregateProvider } from "./aggregate-provider"
 import type { RemoteDriver, RecoveryPolicyConfig } from "./policy"
+import { CooldownService, type CooldownServiceOptions } from "./cooldown-service"
+import { startCooldownLoop, type CooldownLoop } from "./cooldown-loop"
+import { PROBE_INTERVAL_MS } from "./cooldown-recovery"
+import { createAccountProvider } from "./account-provider"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const UI_DIR = path.join(HERE, "..", "ui")
@@ -44,6 +48,16 @@ export interface StartOptions {
   providerConfig?: ProviderConfigStore
   /** 配置保存后需要失效模型缓存的聚合器；默认是进程内共享的那个。 */
   aggregate?: AggregateProvider
+  /** 冷却恢复探测服务；真实模式未显式提供时自动按环境构造。演示模式强制关闭。 */
+  cooldownService?: { runOnce(): Promise<unknown> }
+  /** 显式关闭冷却恢复（真实模式默认开启）。 */
+  cooldownEnabled?: boolean
+  /** 宿主网关地址；默认 http://127.0.0.1:3425，可由 OPENCODE2API_MANAGER_GATEWAY_URL 覆盖。 */
+  cooldownGatewayUrl?: string
+  /** 探测间隔；固定 120 秒，测试可缩短。 */
+  cooldownIntervalMs?: number
+  /** 测试用：设为 false 保活事件循环；生产默认 unref。 */
+  cooldownLoopUnref?: boolean
 }
 
 export interface RunningServer {
@@ -450,6 +464,67 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
   }, Math.max(10, inspectionInterval)) : null
   interval?.unref()
 
+  // Cooldown recovery: fixed 120s loop that probes cooling instances through
+  // their own endpoint/key and lifts the exact Magpie rest once recovered.
+  // Demo mode always disables it; real mode enables it by default.
+  const cooldownEnabled = opts.cooldownEnabled ?? !demo
+  let cooldownLoop: CooldownLoop | null = null
+  if (cooldownEnabled) {
+    const service = opts.cooldownService ?? (() => {
+      const gateway = opts.cooldownGatewayUrl
+        ?? process.env.OPENCODE2API_MANAGER_GATEWAY_URL
+        ?? "http://127.0.0.1:3425"
+      const lockPath = providerConfig.path
+        ? path.join(path.dirname(providerConfig.path), "cooldown-locks.json")
+        : null
+      const lockStore = lockPath ? {
+        read(): Record<string, string> {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(lockPath, "utf8")) as unknown
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+            const out: Record<string, string> = {}
+            for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+              if (typeof v === "string" && /^[a-f0-9]{64}$/.test(v)) out[k] = v
+            }
+            return out
+          } catch { return {} }
+        },
+        write(locks: Record<string, string>): void {
+          try {
+            fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 })
+            fs.writeFileSync(lockPath, JSON.stringify(locks, null, 2), { encoding: "utf8", mode: 0o600 })
+          } catch {}
+        },
+      } : undefined
+      const accountProvider = createAccountProvider({ configs: () => providerConfig.entries() })
+      const serviceOpts: CooldownServiceOptions = {
+        gatewayUrl: gateway,
+        configs: () => providerConfig.entries(),
+        fetchImpl: opts.fetchImpl,
+        lockStore,
+        probeModelFor: async (id) => {
+          try {
+            const models = await accountProvider.models(id, { signal: AbortSignal.timeout(8_000) })
+            const first = Object.values(models)[0]
+            return first?.id ?? ""
+          } catch { return "" }
+        },
+        onAudit: (event) => store.audit({ ...event, event: `cooldown_${event.event}` }),
+      }
+      return new CooldownService(serviceOpts)
+    })()
+    cooldownLoop = startCooldownLoop({
+      intervalMs: opts.cooldownIntervalMs ?? PROBE_INTERVAL_MS,
+      unref: opts.cooldownLoopUnref,
+      runOnce: () => service.runOnce(),
+      onError: (err) => store.audit({
+        level: "error",
+        event: "cooldown_loop_failed",
+        message: `冷却恢复探测失败：${err instanceof Error ? err.message : String(err)}`,
+      }),
+    })
+  }
+
   return {
     server,
     port: boundPort,
@@ -459,6 +534,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     stop: async () => {
       stopped = true
       if (interval) clearInterval(interval)
+      if (cooldownLoop) await cooldownLoop.stop()
       server.stop(true)
       await pending
     },
