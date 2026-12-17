@@ -295,6 +295,43 @@ describe("CooldownService unrest transport", () => {
       await gw.close()
     }
   })
+
+  test("reads cooling from the order[] snapshot when tries carry no rest (long cooldown survives the short trace window)", async () => {
+    const gw = await fakeGateway({
+      trace: () => ({
+        now: new Date(NOW).toISOString(),
+        routes: [{
+          time: new Date(NOW).toISOString(),
+          tries: [],
+          order: [{
+            id: "opencode2api", provider: "opencode2api", who: "my-1", model: "deepseek-v4.1-flash-free",
+            rest: { key: "opencode2api@my-1", why: "rate", status: 429, by: "retry-after", until: new Date(NOW + 7_200_000).toISOString() },
+          }],
+        }],
+        lifted: {},
+      }),
+      unrest: (_req, body) => {
+        expect(JSON.parse(body)).toEqual({ key: "opencode2api@my-1" })
+        return { status: 200, body: { lifted: true } }
+      },
+    })
+    try {
+      const service = new CooldownService(opts({
+        gatewayUrl: `http://127.0.0.1:${gw.port}`,
+        probeModelFor: async (id) => { expect(id).toBe("my-1"); return "big-pickle" },
+        fetchImpl: (async () => new Response(JSON.stringify({ choices: [{ message: { content: "pong" } }] }), {
+          status: 200, headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch,
+      }))
+      const result = await service.runOnce()
+      expect(result.cooling).toBe(1)
+      expect(result.probed).toBe(1)
+      expect(result.lifted).toBe(1)
+      expect(gw.calls.filter((c) => c.path === "/v1/magpie/unrest").length).toBe(1)
+    } finally {
+      await gw.close()
+    }
+  })
 })
 
 describe("GatewayHttp injection", () => {
