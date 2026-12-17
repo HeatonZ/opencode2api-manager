@@ -226,7 +226,7 @@ describe("sixteen account hooks", () => {
     expect(seen.length).toBe(1)
   })
 
-  test("single fetch treats an overflowing numeric Retry-After as invalid and emits the ten-minute fallback", async () => {
+  test("single fetch treats an overflowing numeric Retry-After as invalid and emits the two-hour fallback", async () => {
     const { hooks } = setup(async () => new Response("limited", {
       status: 429,
       headers: { "retry-after": "9".repeat(400) },
@@ -234,8 +234,8 @@ describe("sixteen account hooks", () => {
     const loaded = await load(hooks, account("my-1"))
     const response = await loaded.fetch(`${loaded.baseURL}/chat/completions`)
     expect(response.status).toBe(429)
-    expect(response.headers.get("retry-after")).toBe("600")
-    expect(response.headers.get("retry-after-ms")).toBe("600000")
+    expect(response.headers.get("retry-after")).toBe("7200")
+    expect(response.headers.get("retry-after-ms")).toBe("7200000")
   })
 
   test.each([429, 502, 504])("single fetch caps %s without cross-instance retries or cooldown switching", async (status) => {
@@ -245,8 +245,8 @@ describe("sixteen account hooks", () => {
     for (let i = 0; i < 2; i++) {
       const res = await loaded.fetch(`${loaded.baseURL}/chat/completions`)
       expect(res.status).toBe(429)
-      expect(res.headers.get("retry-after")).toBe("3600")
-      expect(res.headers.get("retry-after-ms")).toBe("3600000")
+      expect(res.headers.get("retry-after")).toBe("7200")
+      expect(res.headers.get("retry-after-ms")).toBe("7200000")
     }
     expect(calls).toBe(2)
   })
@@ -327,7 +327,7 @@ describe("sixteen account hooks", () => {
     const loaded = await load(hooks, account("my-1"))
     const response = await loaded.fetch(`${loaded.baseURL}/chat/completions`)
     expect(response.status).toBe(429)
-    expect(response.headers.get("retry-after")).toBe("3600")
+    expect(response.headers.get("retry-after")).toBe("7200")
     expect(await response.text()).not.toContain("test-secret-my-1")
     expect(JSON.stringify([...response.headers])).not.toContain("test-secret-my-1")
   })
@@ -383,8 +383,8 @@ describe("unrecognized accounts and the legacy local aggregate", () => {
   test.each([
     { status: 400, expected: 400, retryAfter: null, calls: 1 },
     { status: 401, expected: 401, retryAfter: null, calls: 1 },
-    { status: 429, expected: 429, retryAfter: "3600", calls: 16 },
-    { status: 502, expected: 429, retryAfter: "3600", calls: 16 },
+    { status: 429, expected: 429, retryAfter: "7200", calls: 16 },
+    { status: 502, expected: 429, retryAfter: "7200", calls: 16 },
   ])("local fallback redacts %s upstream body and headers", async ({ status, expected, retryAfter, calls: expectedCalls }) => {
     let calls = 0
     const { hooks } = setup(async () => {
@@ -403,7 +403,7 @@ describe("unrecognized accounts and the legacy local aggregate", () => {
     expect(calls).toBe(expectedCalls)
     expect(response.status).toBe(expected)
     expect(response.headers.get("retry-after")).toBe(retryAfter)
-    expect(response.headers.get("retry-after-ms")).toBe(retryAfter === null ? null : "3600000")
+    expect(response.headers.get("retry-after-ms")).toBe(retryAfter === null ? null : "7200000")
     const allowed = retryAfter === null
       ? ["content-type"]
       : ["content-type", "retry-after", "retry-after-ms"]

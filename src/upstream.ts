@@ -27,10 +27,10 @@ const HTTP_DATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|Ma
 const OBS_DATE = /^(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4})$/
 const MONTHS: Record<string, number> = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 }
 
-/** 冷却/重试头的绝对上限：1 小时。 */
-export const MAX_RETRY_AFTER_MS = 3_600_000
-/** 上游未给出可用重试时间时明确写给 Magpie 的默认值：10 分钟。 */
-export const DEFAULT_RETRY_AFTER_MS = 600_000
+/** 冷却/重试头的绝对上限：2 小时。 */
+export const MAX_RETRY_AFTER_MS = 7_200_000
+/** 上游未给出可用重试时间时明确写给 Magpie 的默认值：2 小时。 */
+export const DEFAULT_RETRY_AFTER_MS = 7_200_000
 
 function validObsoleteDate(value: string, timestamp: number): boolean {
   if (!Number.isFinite(timestamp)) return false
@@ -86,7 +86,7 @@ function setDefaultRetryHeaders(headers: Headers): void {
 /** 按既有规则封顶重试头；返回是否改动过 header。 */
 function capRetryHeaderValues(headers: Headers, now: number): boolean {
   let changed = false
-  for (const [header, cap] of [["retry-after", 3600], ["retry-after-ms", 3600000]] as const) {
+  for (const [header, cap] of [["retry-after", 7200], ["retry-after-ms", 7200000]] as const) {
     const raw = headers.get(header)
     if (raw === null) continue
     const value = raw.trim()
@@ -156,7 +156,7 @@ export function capRetryHeaders(response: Response, now = Date.now()): Response 
 
 /**
  * 把上游错误响应替换成固定 JSON 错误：保留状态码（502/504 先转成 429），429 只保留可解析且封顶
- * 3600 秒的重试头；上游没给或值无效时明确写 600 秒 / 600000 毫秒，不依赖 Magpie 默认值。
+ * 7200 秒的重试头；上游没给或值无效时明确写 7200 秒 / 7200000 毫秒，不依赖 Magpie 默认值。
  * 绝不透传上游 body 或其它 header（上游错误常回显提交的凭据）。调用方只给固定错误消息。
  */
 export function redactUpstreamError(response: Response, message: string, now = Date.now()): Response {
