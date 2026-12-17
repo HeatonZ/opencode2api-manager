@@ -79,7 +79,7 @@ function toMs(value: unknown): number {
   return Number.NaN
 }
 
-/** 收集一条 route 里的所有 rest，并标注来源（try 是冷却起点，order 只是到达时快照）。 */
+/** 收集一条 route 里的所有 rest，并标注来源（try 是冷却起点；order 是到达时的全量路由表快照）。 */
 function restsFromRoute(route: Record<string, unknown>): RestEntry[] {
   const out: RestEntry[] = []
   const routeTimeMs = toMs(route.time)
@@ -144,12 +144,16 @@ function successesFromRoute(route: Record<string, unknown>): Array<{ id: string;
 
 /**
  * 从 trace 重建当前仍冷却的 opencode2api 条目。trace 是事件序列而非独立事实：
- * 一个 rest 是起点事件，只有更晚的成功或人工 lift 能取消；order 快照不算起点。
+ * 一个 rest 是起点事件，只有更晚的成功或人工 lift 能取消。
+ * rest 来源有两处，都要读：
+ * - `tries[].rest`：429/5xx 失败当场留下的起点（只保留在很短的 trace 窗口内）。
+ * - `order[].rest`：每条 route 携带的全量路由表快照（含所有账号的绝对 until）；
+ *   2 小时的冷却会很快滚出 2 分钟窗口，只有这份快照还看得到它。
  * 只保留 allowlist 内、nowMs < until 的条目；读不到就返回空（fail closed，不编造）。
  */
 export function reconstructCooling(
   trace: unknown,
-  opts: { allowlist: Set<string>; nowMs: number; useOrderRests?: boolean },
+  opts: { allowlist: Set<string>; nowMs: number },
 ): RestEntry[] {
   const { allowlist, nowMs } = opts
   if (!trace || typeof trace !== "object" || Array.isArray(trace)) return []
@@ -168,7 +172,7 @@ export function reconstructCooling(
     if (!raw || typeof raw !== "object") continue
     const route = raw as Record<string, unknown>
     for (const entry of restsFromRoute(route)) {
-      if (entry.source === "try" || entry.source === "route" || (opts.useOrderRests && entry.source === "order")) {
+      if (entry.source === "try" || entry.source === "order") {
         events.push({ type: "rest", time: entry.routeTimeMs, seq: seq++, entry })
       }
     }

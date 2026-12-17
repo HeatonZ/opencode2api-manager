@@ -30,7 +30,7 @@ function rest(over: Partial<RestEntry> = {}): RestEntry {
 function route(time: string, opts: {
   provider?: string
   tries?: Array<{ id?: string; status?: number; model?: string; served?: string; rest?: Record<string, unknown> }>
-  order?: Array<{ id?: string; model?: string; rest?: Record<string, unknown> }>
+  order?: Array<{ id?: string; who?: string; model?: string; rest?: Record<string, unknown> }>
 } = {}) {
   return {
     time,
@@ -183,7 +183,7 @@ describe("reconstructCooling", () => {
     expect(out.length).toBe(0)
   })
 
-  test("order[].rest alone is not treated as an origin (it is a stale arrival snapshot)", () => {
+  test("order[].rest snapshot is authoritative (long cooldown outlives the 2-minute try window)", () => {
     const trace = {
       routes: [route(new Date(NOW).toISOString(), {
         order: [{ id: "opencode2api@my-1", model: "x", rest: { key: "opencode2api@my-1", status: 429, until: new Date(NOW + 7_200_000).toISOString() } }],
@@ -192,7 +192,48 @@ describe("reconstructCooling", () => {
       lifted: {},
     }
     const out = reconstructCooling(trace as never, { allowlist: allow, nowMs: NOW })
-    expect(out.length).toBe(0)
+    expect(out.length).toBe(1)
+    expect(out[0].key).toBe("opencode2api@my-1")
+    expect(out[0].untilMs).toBe(NOW + 7_200_000)
+  })
+
+  test("an order snapshot rest is cleared by a later success or lift like any other rest", () => {
+    const snapshot = {
+      routes: [
+        route(new Date(NOW).toISOString(), {
+          order: [{ id: "opencode2api@my-1", model: "x", rest: { key: "opencode2api@my-1", status: 429, until: new Date(NOW + 7_200_000).toISOString() } }],
+          tries: [],
+        }),
+        route(new Date(NOW + 1_000).toISOString(), {
+          tries: [{ id: "opencode2api@my-1", status: 200, served: "m" }],
+        }),
+      ],
+      lifted: {},
+    }
+    expect(reconstructCooling(snapshot as never, { allowlist: allow, nowMs: NOW + 2_000 }).length).toBe(0)
+    const lifted = {
+      routes: snapshot.routes.slice(0, 1),
+      lifted: { "opencode2api@my-1": new Date(NOW + 500).toISOString() },
+    }
+    expect(reconstructCooling(lifted as never, { allowlist: allow, nowMs: NOW + 1_000 }).length).toBe(0)
+  })
+
+  test("an order snapshot rest with a different identity or expired until is not cooling", () => {
+    const trace = {
+      routes: [route(new Date(NOW).toISOString(), {
+        order: [
+          { id: "opencode2api", who: "mir-3", rest: { key: "opencode2api@mir-3", status: 429, until: new Date(NOW - 1_000).toISOString() } },
+          { id: "opencode2api", who: "not-allowlisted", rest: { key: "opencode2api@not-allowlisted", status: 429, until: new Date(NOW + 7_200_000).toISOString() } },
+          { id: "opencode2api@my-1/deepseek", rest: { key: "opencode2api@mir-3/deepseek", status: 502, until: new Date(NOW + 7_200_000).toISOString() } },
+        ],
+        tries: [],
+      })],
+      lifted: {},
+    }
+    const out = reconstructCooling(trace as never, { allowlist: allow, nowMs: NOW })
+    expect(out.map((e) => e.key)).toEqual(["opencode2api@mir-3/deepseek"])
+    expect(out[0].model).toBe("deepseek")
+    expect(out[0].source).toBe("order")
   })
 
   test("fail-closed: malformed trace returns no entries rather than fabricating cooling", () => {

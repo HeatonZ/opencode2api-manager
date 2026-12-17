@@ -28,7 +28,7 @@ function loadProviderListHelpers() {
 
 describe("package manifest declares the read-only provider listing", () => {
   test("version and summary describe the unified read-only console", () => {
-    expect(pkg.version).toBe("0.7.0")
+    expect(pkg.version).toBe("0.7.1")
     // Magpie's maxAccounts is a concurrency limit, not an account count: this plugin declares none.
     expect(pkg.magpie.maxAccounts).toBeUndefined()
     expect("maxAccounts" in pkg.magpie).toBe(false)
@@ -371,7 +371,7 @@ describe("real provider console rendering regressions", () => {
 
 describe("README documents the provider configuration positioning", () => {
   test("version, bridge read and the no-forwarding boundary are stated", () => {
-    expect(readme).toContain("0.7.0")
+    expect(readme).toContain("0.7.1")
     expect(readme).toContain("更新切换时的端口重试")
     expect(readme).toContain("15 秒")
     expect(readme).toContain("providers:list")
@@ -396,7 +396,7 @@ describe("README documents the provider configuration positioning", () => {
     expect(readme).toContain("不转发")
     expect(readme).toContain("尚未发布")
     expect(readme).not.toContain("合并发布")
-    expect(readme).toContain("版本 **0.7.0**")
+    expect(readme).toContain("版本 **0.7.1**")
     expect(readme).not.toContain("产品版本见 `package.json`（**`0.5.1`**）")
   })
 

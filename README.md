@@ -1,6 +1,6 @@
 # opencode2api 单供应商 · 16 个账号（Magpie 插件）
 
-Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.7.0**）。Magpie 中**只有一个**供应商 `opencode2api`，但推荐登录 **16 个账号**，每个账号对应一个实例，可在 Magpie 分别登录、禁用/停用。16 个实例的 endpoint 和各自真实 API key 仍在插件页面「聚合供应商配置」的 16 行中集中维护，已保存的完整凭据不回显。
+Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.7.1**）。Magpie 中**只有一个**供应商 `opencode2api`，但推荐登录 **16 个账号**，每个账号对应一个实例，可在 Magpie 分别登录、禁用/停用。16 个实例的 endpoint 和各自真实 API key 仍在插件页面「聚合供应商配置」的 16 行中集中维护，已保存的完整凭据不回显。
 
 **账号身份用 Magpie 原生账号元数据**：登录时第一个提示「实例 ID（如 my-1）」填实例 ID，宿主把它存进 `auth.metadata.email`，账号显示名就是 `my-1`；第二个提示的本地占位 key 固定填 `local`。两者都不是上游 API key——真实 API key 只在插件页配置，`auth.key` 从不作为上游凭据。单实例账号只请求自己的实例，不跨实例路由或冷却切换，不共享 key、不转发到其他账号的实例、不执行远端重启或停用控制。
 
@@ -57,11 +57,11 @@ printf 'mir-8\nlocal\n' | magpie plugin login opencode2api --no-open
 - **错误脱敏**：账号模式与旧聚合回退的最终非 2xx 响应都返回固定 JSON 错误（`{"error":{"message":"...","type":"upstream_error"}}`），状态码保留（502/504 转成 429）；429 只保留可解析并封顶 7200 秒的上游重试头，上游没给或值无效/不可解析时明确写 `retry-after: 7200` 和 `retry-after-ms: 7200000`（2 小时），不依赖 Magpie 默认值；绝不透传上游 body 或其他 header。
 - **配置重读**：存储按 mtime+大小重新加载，页面保存后聚合模型缓存立即失效；单账号发现按自己的 endpoint/key 检查缓存，不会混用其他账号凭据。
 
-## 冷却恢复探测（v0.7.0）
+## 冷却恢复探测（v0.7.0 起，v0.7.1 修正快照来源）
 
 Magpie 宿主对返回 429/502/504 的账号打内部冷却，默认 2 小时（见上方重试头)；冷却期间请求不再路由到该账号。插件在真实模式下每 **120 秒**（固定间隔，可经 `OPENCODE2API_MANAGER_GATEWAY_URL` 指向宿主网关，默认 `http://127.0.0.1:3425`）做一轮只读恢复探测：
 
-- **只看仍在冷却的账号**：裸 HTTP GET `/v1/magpie/trace`，从 `tries[].rest.key` 逐字重建冷却（只认 `opencode2api@<实例ID>` 且在 16 个白名单内，过期/已被后续成功或人工 lift 取消的跳过；`order[].rest` 是到达时快照，不算冷却起点）。读不到 trace 就 fail-closed：不探测、不解除。
+- **只看仍在冷却的账号**：裸 HTTP GET `/v1/magpie/trace`，逐字读取 `rest.key` 重建冷却（只认 `opencode2api@<实例ID>` 且在 16 个白名单内，过期/已被后续成功或人工 lift 取消的跳过）。**`tries[].rest` 与 `order[].rest` 都读**：trace 窗口只有约 60 条 route（约 2 分钟），2 小时冷却会很快滚出窗口；`order[]` 是每条 route 附带的全量路由表快照（含所有账号的绝对 until），长冷却只有它看得到。读不到 trace 就 fail-closed：不探测、不解除。
 - **用实例自己的凭据探测受影响模型**：对每个冷却账号，用插件页集中配置的该实例 endpoint + 真实 key，对**导致冷却的那个模型**发一次真实小生成（`max_tokens: 8`）。HTTP 200 且返回有效 completion（`content` 或有效 `reasoning`）才算恢复；纯 200、HTML、空响应都不算。429 视为仍限流，5xx/网络错误短暂等待下一轮。
 - **精确解除**：只有探测模型与受影响模型一致时才 POST `/v1/magpie/unrest`，body 只有 `{"key":"<逐字的 rest key>"}`，绝不带 `all`。只有 HTTP 200 且 `lifted:true` 才记为成功；替身模型探测成功也**不**解除。
 - **不用浏览器通道**：unrest/trace 全走裸 `node:http`，只发 loopback 与最小头集，不带 `Origin`/`Referer`/`Sec-Fetch-*`（Bun/Node 的 `fetch` 会自动加 `sec-fetch-mode: cors`，被宿主判为浏览器请求 403）。403/不可达只记审计，不改登录状态。
@@ -107,7 +107,7 @@ OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start
 
 ## 安装与交付边界
 
-仓库：`https://github.com/HeatonZ/opencode2api-manager`，产品版本见 `package.json`（**`0.7.0`**）。**本版尚未发布、未部署，未做真实宿主验收**。没有 push/合并/部署、替换或重启已安装插件，没有修改 NAS 或 Magpie 登录状态；未来部署/重载和账号迁移需另行授权。
+仓库：`https://github.com/HeatonZ/opencode2api-manager`，产品版本见 `package.json`（**`0.7.1`**）。**本版尚未发布、未部署，未做真实宿主验收**。没有 push/合并/部署、替换或重启已安装插件，没有修改 NAS 或 Magpie 登录状态；未来部署/重载和账号迁移需另行授权。
 
 - `index.ts` 仍只有两个命名函数导出 `Opencode2apiManagerPage`、`Opencode2apiProvider`，无 default；页面服务后台重试保留。
 - `magpie.page` 保留 `reads: ["providers:list"]`、`service: {port: 14327, option: "port"}`、keepAlive；无 `magpie.options.sites`，也无 `magpie.maxAccounts`（host 的 `maxAccounts` 是并发上限，不是账号数量）。
