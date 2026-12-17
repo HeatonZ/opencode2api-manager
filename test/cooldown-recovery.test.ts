@@ -16,6 +16,7 @@ function rest(over: Partial<RestEntry> = {}): RestEntry {
   return {
     key: "opencode2api@my-1",
     model: "",
+    hintModel: "",
     why: "failRate",
     by: "retry-after",
     status: 429,
@@ -81,9 +82,73 @@ describe("reconstructCooling", () => {
     expect(out.length).toBe(1)
     expect(out[0].key).toBe("opencode2api@my-1")
     // Account-level rest key (no /model) stays account-level even though the
-    // triggering try carried a model label; any successful model can clear it.
+    // triggering try carried a model label; that triggering model is retained
+    // as a probe HINT so recovery is verified on the model that actually failed.
     expect(out[0].model).toBe("")
+    expect(out[0].hintModel).toBe("deepseek-v4.1-flash-free")
     expect(out[0].status).toBe(429)
+  })
+
+  test("order[] snapshot model is never used as the triggering hint (it is only a slot model)", () => {
+    const trace = {
+      routes: [route(new Date(NOW).toISOString(), {
+        order: [
+          { id: "opencode2api", who: "my-1", model: "deepseek-v4.1-flash-free", rest: { key: "opencode2api@my-1", status: 429, until: new Date(NOW + 7_200_000).toISOString() } },
+          { id: "opencode2api", who: "my-1", model: "big-pickle", rest: { key: "opencode2api@my-1", status: 429, until: new Date(NOW + 7_200_000).toISOString() } },
+        ],
+        tries: [],
+      })],
+      lifted: {},
+    }
+    const out = reconstructCooling(trace as never, { allowlist: allow, nowMs: NOW })
+    expect(out.length).toBe(1)
+    expect(out[0].model).toBe("")
+    expect(out[0].hintModel).toBe("")
+  })
+
+  test("a later order[] snapshot with the same until keeps the try-origin hint", () => {
+    const trace = {
+      routes: [
+        route(new Date(NOW).toISOString(), {
+          tries: [{ id: "opencode2api@my-1", status: 429, model: "deepseek-v4.1-flash-free", rest: {
+            key: "opencode2api@my-1", status: 429, until: new Date(NOW + 7_200_000).toISOString(),
+          } }],
+        }),
+        route(new Date(NOW + 1_000).toISOString(), {
+          order: [
+            { id: "opencode2api", who: "my-1", model: "big-pickle", rest: { key: "opencode2api@my-1", status: 429, until: new Date(NOW + 7_200_000).toISOString() } },
+          ],
+          tries: [],
+        }),
+      ],
+      lifted: {},
+    }
+    const out = reconstructCooling(trace as never, { allowlist: allow, nowMs: NOW + 2_000 })
+    expect(out.length).toBe(1)
+    expect(out[0].hintModel).toBe("deepseek-v4.1-flash-free")
+  })
+
+  test("a newer rest generation seen only in order[] drops the stale hint (fail closed)", () => {
+    const trace = {
+      routes: [
+        route(new Date(NOW).toISOString(), {
+          tries: [{ id: "opencode2api@my-1", status: 429, model: "deepseek-v4.1-flash-free", rest: {
+            key: "opencode2api@my-1", status: 429, until: new Date(NOW + 7_200_000).toISOString(),
+          } }],
+        }),
+        route(new Date(NOW + 1_000).toISOString(), {
+          order: [
+            { id: "opencode2api", who: "my-1", model: "big-pickle", rest: { key: "opencode2api@my-1", status: 429, until: new Date(NOW + 9_000_000).toISOString() } },
+          ],
+          tries: [],
+        }),
+      ],
+      lifted: {},
+    }
+    const out = reconstructCooling(trace as never, { allowlist: allow, nowMs: NOW + 2_000 })
+    expect(out.length).toBe(1)
+    expect(out[0].untilMs).toBe(NOW + 9_000_000)
+    expect(out[0].hintModel).toBe("")
   })
 
   test("keeps only the newest generation per key (greatest until wins)", () => {
