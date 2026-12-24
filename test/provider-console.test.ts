@@ -28,7 +28,7 @@ function loadProviderListHelpers() {
 
 describe("package manifest declares the read-only provider listing", () => {
   test("version and summary describe the unified read-only console", () => {
-    expect(pkg.version).toBe("0.7.2")
+    expect(pkg.version).toBe("0.7.3")
     // Magpie's maxAccounts is a concurrency limit, not an account count: this plugin declares none.
     expect(pkg.magpie.maxAccounts).toBeUndefined()
     expect("maxAccounts" in pkg.magpie).toBe(false)
@@ -74,6 +74,7 @@ describe("UI DOM contains no restart or disable controls", () => {
     for (const id of [
       "refresh-btn",
       "check-all-btn",
+      "active-probe-all-btn",
       "banner",
       "stats",
       "provider-config-section",
@@ -145,7 +146,7 @@ describe("app.js only calls read-only APIs and reads providers:list", () => {
   test("no restart/disable/auto POST helpers remain in the UI", () => {
     const calls = [...appJs.matchAll(/\bapi\("([^"]+)"/g)].map((match) => match[1])
     expect(calls.length).toBeGreaterThan(0)
-    expect(new Set(calls)).toEqual(new Set(["api/state", "api/check", "api/provider-config"]))
+    expect(new Set(calls)).toEqual(new Set(["api/state", "api/check", "api/provider-config", "api/active-probe"]))
     expect(appJs).not.toContain("api/restart")
     expect(appJs).not.toContain("api/settings/")
     expect(appJs).not.toContain("openRestartModal")
@@ -172,6 +173,18 @@ describe("app.js only calls read-only APIs and reads providers:list", () => {
       expect(call.startsWith("/")).toBe(false)
       expect(call).not.toMatch(/^[a-z][a-z0-9+.-]*:/i)
     }
+  })
+
+  test("active probe is manual-only and labels its results on instance cards", () => {
+    expect(html).toContain("主动探测全部")
+    expect(html).toContain("big-pickle")
+    expect(html).toContain("不参与自动重启")
+    expect(appJs).toContain("api/active-probe")
+    expect(appJs).toContain("active-probe-all-btn")
+    expect(appJs).toContain("主动探测（big-pickle）")
+    expect(appJs).toContain("ACTIVE_OUTCOMES")
+    expect(appJs).toContain("client_rejected")
+    expect(appJs).toContain("只用于健康总览展示，不参与自动重启")
   })
 })
 
@@ -273,7 +286,7 @@ class RenderNode {
   addEventListener() {}
 }
 
-async function renderConsole(raw: unknown, error?: string) {
+async function renderConsole(raw: unknown, error?: string, extraState: Record<string, unknown> = {}) {
   const ids = ["opencode2api"]
   const nodes = new Map<string, RenderNode>()
   let complete!: () => void
@@ -301,6 +314,7 @@ async function renderConsole(raw: unknown, error?: string) {
       endpoint: `http://inst-${i}.test/v1`,
     })),
     audit: [],
+    ...extraState,
   }
   const fetchMock = async (input: string) => {
     if (String(input).includes("api/provider-config")) {
@@ -367,11 +381,61 @@ describe("real provider console rendering regressions", () => {
     expect(nodes.get("providers-pill")!.textContent).toBe("状态未知")
     expect(nodes.get("providers-note")!.textContent).toContain("未读取到 Magpie providers:list")
   })
+
+  test("active probe results render on instance cards without rewriting health badges", async () => {
+    const { nodes } = await renderConsole([{ id: "opencode2api", signedIn: true }], undefined, {
+      instances: Array.from({ length: 16 }, (_, i) => ({
+        providerId: `old-${i}`,
+        id: `inst-${i}`,
+        label: `inst-${i}`,
+        hostGroup: i < 4 ? "my" : "mir",
+        platform: "unknown",
+        lastHealth: "unchecked",
+        failures: 0,
+        nextCheckAt: 0,
+        endpoint: `http://inst-${i}.test/v1`,
+      })),
+      policy: { failureThreshold: 3 },
+      activeProbe: {
+        model: "big-pickle",
+        results: [
+          { id: "inst-0", at: Date.now(), model: "big-pickle", outcome: "quota", httpStatus: 429, latencyMs: 123, reason: "quota_exhausted" },
+          { id: "inst-1", at: Date.now(), model: "big-pickle", outcome: "served", httpStatus: 200, latencyMs: 45, reason: "json_content" },
+          { id: "inst-2", at: Date.now(), model: "big-pickle", outcome: "skipped", httpStatus: null, latencyMs: null, reason: "missing_key" },
+        ],
+      },
+    })
+    const text = renderedText(nodes)
+    expect(text).toContain("主动探测（big-pickle）")
+    expect(text).toContain("在线但额度用完 · HTTP 429 · 123 ms")
+    expect(text).toContain("可服务 · HTTP 200 · 45 ms")
+    expect(text).toContain("已跳过 · 缺少 key")
+    expect(text).toContain("重新探测")
+    // 健康统计仍只来自 /healthz 巡检，主动探测不会把它们改写成健康/异常。
+    expect(nodes.get("stats")!.textContent).toContain("未检查")
+    expect(nodes.get("stats")!.textContent).not.toContain("主动探测")
+  })
 })
 
 describe("README documents the provider configuration positioning", () => {
+  test("README documents manual active probing and the split error classification", () => {
+    for (const fragment of [
+      "健康总览的主动探测（v0.7.3 起）",
+      "只在点击时执行",
+      "不接入自动重启策略",
+      "不触碰 Magpie 冷却",
+      "big-pickle",
+      "FreeUsageLimitError",
+      "FreeTierError",
+      "client_rejected",
+      "GET /api/active-probe",
+      "POST /api/active-probe",
+      "activeProbe: { model, results }",
+    ]) expect(readme).toContain(fragment)
+  })
+
   test("version, bridge read and the no-forwarding boundary are stated", () => {
-    expect(readme).toContain("0.7.2")
+    expect(readme).toContain("0.7.3")
     expect(readme).toContain("更新切换时的端口重试")
     expect(readme).toContain("15 秒")
     expect(readme).toContain("providers:list")
@@ -396,7 +460,7 @@ describe("README documents the provider configuration positioning", () => {
     expect(readme).toContain("不转发")
     expect(readme).toContain("尚未发布")
     expect(readme).not.toContain("合并发布")
-    expect(readme).toContain("版本 **0.7.2**")
+    expect(readme).toContain("版本 **0.7.3**")
     expect(readme).not.toContain("产品版本见 `package.json`（**`0.5.1`**）")
   })
 
@@ -421,7 +485,7 @@ describe("README documents the provider configuration positioning", () => {
       "分别登录",
       "未部署",
       "未做真实宿主验收",
-      "184 pass / 0 fail",
+      "254 pass / 0 fail",
     ]) expect(readme).toContain(fragment)
     expect(readme).not.toMatch(/已经部署|已部署到/)
     // The old broken migration command and the removed account-count setting must be gone.

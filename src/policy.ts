@@ -87,15 +87,39 @@ export interface PolicyDecision {
   attempts?: number
 }
 
+/**
+ * 从上游错误体里读出比 HTTP 状态码更细的原因：
+ * - quota：额度用完（insufficient_quota、FreeUsageLimitError、free usage limit 等）
+ * - client_rejected：客户端形状/指纹被拒（403/429 FreeTierError、只允许在 OpenCode 内使用等），
+ *   不是凭据失效，也不代表额度用完
+ * 没有可辨认信号时返回 null。
+ */
+export function classifyErrorBody(rawBody: unknown): "quota" | "client_rejected" | null {
+  const body = String(rawBody || "").toLowerCase()
+  if (/insufficient[_-]?quota|quota|exceeded your current quota|free[ _-]?usage[ _-]?limit|freeusagelimiterror|usage[ _-]?limit/.test(body)) {
+    return "quota"
+  }
+  if (/freetiererror|from within opencode|official (?:opencode )?client|client (?:fingerprint|rejected)|unsupported client/.test(body)) {
+    return "client_rejected"
+  }
+  return null
+}
+
 export function classifyFailure(input: { kind: "healthy" | "transport" | "http"; status?: number; body?: string }): FailureClass {
   if (input.kind === "healthy") return "healthy"
   if (input.kind === "transport") return "transport"
   const status = Number(input.status)
-  const body = String(input.body || "").toLowerCase()
-  const quota = /insufficient[_-]?quota|quota|exceeded your current quota|free usage limit/.test(body)
-  if (status === 401 || status === 403) return "auth"
+  const detail = classifyErrorBody(input.body)
+  const quota = detail === "quota"
+  if (status === 401) return "auth"
   if (status === 402) return "quota"
-  if (status === 429) return quota ? "quota" : "rate_limit"
+  // 同样是 403：普通 403 仍按鉴权失败处理；带 FreeTierError/指纹被拒信号的是客户端被拒，不是 key 失效。
+  if (status === 403) return detail === "client_rejected" ? "client" : "auth"
+  if (status === 429) {
+    if (quota) return "quota"
+    if (detail === "client_rejected") return "client"
+    return "rate_limit"
+  }
   if (quota) return "quota"
   if (status >= 500 && status <= 599) return "http_5xx"
   if (status >= 200 && status <= 299) return "healthy"

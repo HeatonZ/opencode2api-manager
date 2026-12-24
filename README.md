@@ -1,6 +1,6 @@
 # opencode2api 单供应商 · 16 个账号（Magpie 插件）
 
-Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.7.2**）。Magpie 中**只有一个**供应商 `opencode2api`，但推荐登录 **16 个账号**，每个账号对应一个实例，可在 Magpie 分别登录、禁用/停用。16 个实例的 endpoint 和各自真实 API key 仍在插件页面「聚合供应商配置」的 16 行中集中维护，已保存的完整凭据不回显。
+Bun + TypeScript 的 **Magpie 插件**（当前版本 **0.7.3**）。Magpie 中**只有一个**供应商 `opencode2api`，但推荐登录 **16 个账号**，每个账号对应一个实例，可在 Magpie 分别登录、禁用/停用。16 个实例的 endpoint 和各自真实 API key 仍在插件页面「聚合供应商配置」的 16 行中集中维护，已保存的完整凭据不回显。
 
 **账号身份用 Magpie 原生账号元数据**：登录时第一个提示「实例 ID（如 my-1）」填实例 ID，宿主把它存进 `auth.metadata.email`，账号显示名就是 `my-1`；第二个提示的本地占位 key 固定填 `local`。两者都不是上游 API key——真实 API key 只在插件页配置，`auth.key` 从不作为上游凭据。单实例账号只请求自己的实例，不跨实例路由或冷却切换，不共享 key、不转发到其他账号的实例、不执行远端重启或停用控制。
 
@@ -70,6 +70,16 @@ Magpie 宿主对返回 429/502/504 的账号打内部冷却，默认 2 小时（
 
 这是把旧独立 recovery sidecar 的恢复能力内置到插件，不重启、不启停任何实例，也不改 Magpie 登录状态；旧 sidecar 容器仍保持停用。
 
+## 健康总览的主动探测（v0.7.3 起）
+
+`/healthz` 只证明实例进程活着：免费额度用完、客户端形状/指纹被拒时它照样返回 200。健康页因此增加**手动**的「主动探测」/「主动探测全部」按钮（每张实例卡片也有「主动探测」）：
+
+- **只在点击时执行**：不做定时探测，不写 `ManagerStore` 的健康/失败状态，不接入自动重启策略，也不触碰 Magpie 冷却（不调 unrest、不改登录状态）。结果只在内存里缓存，页面服务重启后清空；演示模式禁用（`400 demo_mode`）。
+- **经实例自己的 endpoint + key**：用插件页集中配置的该实例 endpoint 与真实 key，发一次最小 chat completion：模型固定 `big-pickle`，`messages: [{"role":"user","content":"ping"}]`，`max_tokens: 8`，`stream: false`，30 秒超时，不重试；「主动探测全部」按 16 个实例顺序执行，最多 4 个并发，未配置/已停用/缺 key 的实例直接 `skipped` 不发请求；同一实例连点复用同一个在途请求。会消耗该实例极少的一次生成额度。
+- **判定分类**：2xx 必须带回有效 completion（`content` 或有效 `reasoning`，与冷却探测同一判定）才算 `served`；429/402 带 `FreeUsageLimitError` / `insufficient_quota` / `free usage limit` 等信号 → `quota`（额度用完）；普通 429 → `rate_limited`；403/429 带 `FreeTierError` / `only be used from within OpenCode` / 指纹被拒等信号 → `client_rejected`（客户端被拒，不是 key 失效也不是额度用完）；401 以及普通 403 → `auth`；5xx/超时/传输错误 → `failed` / `timeout`。这些错误体细分（`classifyErrorBody`）同时用于普通 `/healthz` 巡检与冷却探测：429 `FreeUsageLimitError` 不再被当成普通限流，403 `FreeTierError` 归为 `client` 而不是 `auth`。
+- **展示与审计**：每实例显示「主动探测（big-pickle）」结果与时间；`/api/state` 附带 `activeProbe: { model, results }`；每次手动探测写一条 `active_probe` 审计（只含分类计数与固定词表短原因，不回显上游 body 或 key）。上游响应最多读 64 KiB。
+- **API**：`GET /api/active-probe` 返回缓存结果；`POST /api/active-probe` 的 body 为 `{}` 时探测全部 16 个实例，为 `{"id":"my-1"}` 时只探测单个实例。
+
 ## 凭据保存和 API
 
 真实配置持久化到 `data/provider-config.json`（开发检出）；经 Magpie 安装时位于插件目录外的配置根，例如 `/config/magpie/opencode2api-manager/provider-config.json`，避免更新/重装 `node_modules` 丢 key。可用 `OPENCODE2API_MANAGER_PROVIDER_STATE` 覆盖。原子写入采用临时文件 + fsync + rename，权限尽力 `0600`（POSIX chmod；Windows icacls 尽力移除继承并只授予当前用户）。演示模式配置只存内存，不读取真实凭据。
@@ -79,13 +89,14 @@ API 和页面仅返回 `hasKey` 与 `keyHint`：key 长度 > 8 时只给后 4 �
 - `GET /api/provider-config`：脱敏 16 行配置、`persistent`、`demo`、`problems`。
 - `POST /api/provider-config`：`{"configs":[{"id":"my-1","endpoint":"http://...","apiKey":"可选；空表示保留","enabled":true,"clearKey":false}]}`。任意条目非法则整体 400 不写入；拒绝未知/重复实例 ID、URL 凭据、query/fragment、非 HTTP(S) 和未知字段。
 - `GET /api/state`、`POST /api/check`：只读巡检，语义不变。
+- `GET /api/active-probe`、`POST /api/active-probe`：手动主动探测（见上节）。`POST` 只接受可选字段 `id`（必须是 16 个实例 ID 之一）；其他字段 400。
 
 ## 运行
 
 ```sh
 bun install                      # 仅 devDependencies：bun-types、typescript
 bun run typecheck                # tsc --noEmit
-bun test                         # 184 pass / 0 fail（14 个测试文件）
+bun test                         # 254 pass / 0 fail（20 个测试文件）
 bun run demo                     # 演示模式：http://127.0.0.1:14327/
 bun run start                    # 真实模式：http://127.0.0.1:14327/
 OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start
@@ -101,13 +112,13 @@ OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start
 
 ### 只读健康与 recovery
 
-健康页按 registry 的历史端点匿名 GET `/healthz`，不检查用户覆盖的 endpoint，也不验证 key/额度/模型。白名单只接受 `INSTANCE_IDS`，不接受 URL/IP；显式空白名单关闭探针，未设置时按 DNS 可解析性选择。NAS 内部主机名可能无法在当前机器解析。
+健康页按 registry 的历史端点匿名 GET `/healthz`，不检查用户覆盖的 endpoint，也不验证 key/额度/模型。白名单只接受 `INSTANCE_IDS`，不接受 URL/IP；显式空白名单关闭探针，未设置时按 DNS 可解析性选择。NAS 内部主机名可能无法在当前机器解析。要区分「在线但限流/额度用完」请用上节手动触发的主动探测：它是唯一会带实例 key 访问实例模型接口的操作，且只在你点击时发生。
 
 `RECOVERY_URL` 仅 loopback，禁止路径/query/userinfo；非法则未连接。只读 `/status` 和 `/healthz`，无凭据/重定向，3 秒超时；`recovery.live` 恒为 false，`observed-active` 不当作 live。审计隐藏重启/停用类条目。
 
 ## 安装与交付边界
 
-仓库：`https://github.com/HeatonZ/opencode2api-manager`，产品版本见 `package.json`（**`0.7.2`**）。**本版尚未发布、未部署，未做真实宿主验收**。没有 push/合并/部署、替换或重启已安装插件，没有修改 NAS 或 Magpie 登录状态；未来部署/重载和账号迁移需另行授权。
+仓库：`https://github.com/HeatonZ/opencode2api-manager`，产品版本见 `package.json`（**`0.7.3`**）。**本版尚未发布、未部署，未做真实宿主验收**。没有 push/合并/部署、替换或重启已安装插件，没有修改 NAS 或 Magpie 登录状态；未来部署/重载和账号迁移需另行授权。
 
 - `index.ts` 仍只有两个命名函数导出 `Opencode2apiManagerPage`、`Opencode2apiProvider`，无 default；页面服务后台重试保留。
 - `magpie.page` 保留 `reads: ["providers:list"]`、`service: {port: 14327, option: "port"}`、keepAlive；无 `magpie.options.sites`，也无 `magpie.maxAccounts`（host 的 `maxAccounts` 是并发上限，不是账号数量）。
@@ -124,8 +135,10 @@ OPENCODE2API_MANAGER_PROBE_ALLOWLIST=my-1,my-2 bun run start
 
 ## 测试
 
-`bun test`：**184 pass / 0 fail**（14 个测试文件）；`bun run typecheck`：`tsc --noEmit` 通过。
+`bun test`：**254 pass / 0 fail**（20 个测试文件）；`bun run typecheck`：`tsc --noEmit` 通过。
 
+- `test/active-probe.test.ts`：主动探测判定（2xx 必须有效 completion；429/402 额度用完与普通限流分开；403/429 `FreeTierError` 客户端被拒与 401/普通 403 鉴权失败分开）、请求形状（固定 `big-pickle`、`max_tokens: 8`、实例自己的 endpoint/key）、跳过规则、超时/传输错误、同实例单飞、并发上限、响应大小上限、结果不回显 key。
+- `test/active-probe-server.test.ts`：`GET/POST /api/active-probe` 单实例与全部 16 实例探测、缓存进 `/api/state.activeProbe`、`active_probe` 审计计数、不写健康/失败状态、非法 id/字段/JSON 与未授权拒绝、演示模式禁用、注入服务替换。
 - `test/accounts.test.ts`：`parseAccount` 的 metadata.email / `auth.email` / 旧 key 前缀识别、`local` 才回退聚合、无效 metadata 与 `my-1:` 被拒绝且不访问任何实例、登录 prompt 声明与 `validate`、无 `maxAccounts`、16 个账号 loader/独立 models（metadata 与旧 key 两路）、endpoint 与 key 隔离、缓存/刷新/配置变化、header 清理/Bearer、origin/路径校验、429 cap/502/504、账号模式与 `local` 回退的 400/401/429/502 脱敏。
 - `test/providers.test.ts`：唯一 provider/入口导出、配置持久化脱敏和原子拒绝、短 key 只给掩码的 `keyHintOf`、未知本地 key 被拒绝、旧聚合发现/路由/冷却、API token 门槛。
 - `test/upstream.test.ts`：429 无头/非法头/溢出超大数值及 502/504 转换均明确返回 7200 / 7200000，502/504 转换保留上游头且不凭空写重试头，非有限数值重试头被删除，合法上游重试头仍封顶 7200 秒。
