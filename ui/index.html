@@ -36,12 +36,13 @@
         <div class="card-head">
           <div>
             <h2>只读巡检</h2>
-            <p class="muted">健康检查只读匿名 /healthz；不共用 key、不执行任何远端控制。实例配置在下方「聚合供应商配置」里维护。</p>
+            <p class="muted">健康检查只读匿名 /healthz；「主动探测」只在你点击时经实例发一次最小 big-pickle 请求，用于区分在线但限流/额度用完，不参与自动重启。不共用 key、不执行任何远端控制。实例配置在下方「聚合供应商配置」里维护。</p>
           </div>
         </div>
         <div class="control-row">
           <p id="readonly-note" class="note">聚合供应商连接状态来自本机 Magpie 的 <code>providers:list</code>，读取失败或字段缺失时显示“状态未知”。</p>
           <button id="check-all-btn" class="btn primary" type="button">检查全部</button>
+          <button id="active-probe-all-btn" class="btn" type="button">主动探测全部</button>
         </div>
         <div id="driver-note" class="note"></div>
       </div>

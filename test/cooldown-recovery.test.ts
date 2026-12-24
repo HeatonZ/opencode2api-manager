@@ -359,6 +359,20 @@ describe("classifyProbe", () => {
     expect(classifyProbe(502, "text/plain", "").outcome).toBe("failed")
     expect(classifyProbe(200, "application/json", JSON.stringify({ error: { message: "no quota" } })).outcome).toBe("failed")
   })
+
+  test("429/403 reasons split quota exhaustion and client rejection", () => {
+    expect(classifyProbe(429, "application/json", JSON.stringify({
+      type: "error", error: { type: "FreeUsageLimitError", message: "Free usage limit exceeded" },
+    }))).toEqual({ outcome: "rate_limited", hasContent: false, reason: "quota_exhausted" })
+    expect(classifyProbe(429, "application/json", JSON.stringify({
+      type: "error", error: { type: "FreeTierError", message: "The free tier can only be used from within OpenCode" },
+    }))).toEqual({ outcome: "failed", hasContent: false, reason: "client_rejected" })
+    expect(classifyProbe(403, "application/json", JSON.stringify({
+      type: "error", error: { type: "FreeTierError", message: "The free tier can only be used from within OpenCode" },
+    }))).toEqual({ outcome: "failed", hasContent: false, reason: "client_rejected" })
+    expect(classifyProbe(429, "text/plain", "too many requests")).toEqual({ outcome: "rate_limited", hasContent: false, reason: "http_429" })
+    expect(classifyProbe(403, "text/plain", "forbidden")).toEqual({ outcome: "failed", hasContent: false, reason: "http_403" })
+  })
 })
 
 describe("isRecoverableByProbe", () => {

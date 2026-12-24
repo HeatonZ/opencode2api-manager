@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { DEFAULT_POLICY_CONFIG, RecoveryPolicy, classifyFailure, type InstancePolicyState, type RemoteDriver } from "../src/policy"
+import { DEFAULT_POLICY_CONFIG, RecoveryPolicy, classifyErrorBody, classifyFailure, type InstancePolicyState, type RemoteDriver } from "../src/policy"
 
 function freshState(overrides: Partial<InstancePolicyState> = {}): InstancePolicyState {
   return {
@@ -53,6 +53,31 @@ describe("failure classification", () => {
     expect(classifyFailure({ kind: "http", status: 429, body: "insufficient_quota" })).toBe("quota")
     expect(classifyFailure({ kind: "http", status: 402 })).toBe("quota")
     expect(classifyFailure({ kind: "http", status: 400 })).toBe("client")
+  })
+
+  test("error bodies split quota exhaustion from client fingerprint rejection", () => {
+    const freeUsageLimit = JSON.stringify({
+      type: "error",
+      error: { type: "FreeUsageLimitError", message: "Free usage limit exceeded" },
+    })
+    // 429 FreeUsageLimitError 不再因为缺少带空格的「free usage limit」而误判成普通限流。
+    expect(classifyFailure({ kind: "http", status: 429, body: freeUsageLimit })).toBe("quota")
+    expect(classifyFailure({ kind: "http", status: 429, body: '{"error":{"type":"FreeUsageLimitError"}}' })).toBe("quota")
+    expect(classifyFailure({ kind: "http", status: 429, body: '{"error":{"type":"free_usage_limit_error"}}' })).toBe("quota")
+    // 403/429 FreeTierError / 只允许在 OpenCode 内使用：客户端被拒，不是 key 失效，也不是额度用完。
+    const freeTier = JSON.stringify({
+      type: "error",
+      error: { type: "FreeTierError", message: "The free tier can only be used from within OpenCode" },
+    })
+    expect(classifyFailure({ kind: "http", status: 403, body: freeTier })).toBe("client")
+    expect(classifyFailure({ kind: "http", status: 429, body: freeTier })).toBe("client")
+    expect(classifyFailure({ kind: "http", status: 403, body: '{"error":{"message":"client fingerprint rejected"}}' })).toBe("client")
+    // 没有这些信号时保持原分类。
+    expect(classifyFailure({ kind: "http", status: 403, body: "forbidden" })).toBe("auth")
+    expect(classifyFailure({ kind: "http", status: 429, body: "slow down" })).toBe("rate_limit")
+    expect(classifyErrorBody("FreeUsageLimitError")).toBe("quota")
+    expect(classifyErrorBody("FreeTierError")).toBe("client_rejected")
+    expect(classifyErrorBody("plain error")).toBeNull()
   })
 })
 

@@ -85,6 +85,35 @@
     return { text: "未检查", cls: "idle" }
   }
 
+  // 主动探测结果文案：只展示分类，不代表健康检查结果，也不参与自动重启。
+  const ACTIVE_OUTCOMES = {
+    served: { text: "可服务", cls: "ok" },
+    rate_limited: { text: "在线但限流", cls: "warn" },
+    quota: { text: "在线但额度用完", cls: "warn" },
+    auth: { text: "凭据失效", cls: "bad" },
+    client_rejected: { text: "客户端被拒", cls: "bad" },
+    failed: { text: "探测失败", cls: "bad" },
+    timeout: { text: "探测超时", cls: "bad" },
+    skipped: { text: "已跳过", cls: "idle" },
+  }
+  const ACTIVE_SKIP_REASONS = { not_configured: "未配置", disabled: "实例已停用", missing_key: "缺少 key" }
+
+  function activeProbeResult(id) {
+    const results = state && state.activeProbe && Array.isArray(state.activeProbe.results) ? state.activeProbe.results : []
+    return results.find((row) => row && row.id === id) || null
+  }
+
+  function activeProbeText(result) {
+    if (!result) return "未探测"
+    const meta = ACTIVE_OUTCOMES[result.outcome] || { text: String(result.outcome || "未知"), cls: "idle" }
+    const bits = [meta.text]
+    if (result.httpStatus) bits.push(`HTTP ${result.httpStatus}`)
+    if (typeof result.latencyMs === "number") bits.push(`${Math.max(0, Math.round(result.latencyMs))} ms`)
+    if (result.outcome === "skipped" && ACTIVE_SKIP_REASONS[result.reason]) bits.push(ACTIVE_SKIP_REASONS[result.reason])
+    if (result.outcome === "failed" && result.reason) bits.push(String(result.reason))
+    return bits.join(" · ")
+  }
+
   function renderBanner() {
     const node = $("banner")
     node.className = `banner ${state.demo ? "demo" : "real"}`
@@ -438,6 +467,8 @@
 
   function renderInstance(inst) {
     const h = healthInfo(inst)
+    const active = activeProbeResult(inst.id)
+    const activeMeta = active ? (ACTIVE_OUTCOMES[active.outcome] || { text: String(active.outcome), cls: "idle" }) : null
     const badges = [
       badge(h.text, h.cls),
       badge("历史登记", "idle"),
@@ -473,6 +504,28 @@
       },
     })
 
+    const activeBtn = el("button", {
+      class: "btn small",
+      type: "button",
+      text: active ? "重新探测" : "主动探测",
+      title: "经该实例发一次最小 big-pickle 请求；只用于健康总览展示，不参与自动重启",
+      onclick: async (e) => {
+        const btn = e.currentTarget
+        btn.disabled = true
+        try {
+          const out = await api("api/active-probe", { method: "POST", body: { id: inst.id } })
+          if (out.state) state = out.state
+          render()
+          const result = (out.results || [])[0]
+          if (result) toast(`${inst.id} 主动探测：${activeProbeText(result)}`)
+          else toast(`${inst.id} 主动探测完成`)
+        } catch (err) {
+          toast(err.message, true)
+          btn.disabled = false
+        }
+      },
+    })
+
     return el("article", { class: "instance", "aria-label": `${inst.label} 实例` },
       el("div", { class: "instance-main" },
         el("div", { class: "instance-title" },
@@ -487,10 +540,15 @@
         el("div", {}, el("span", { class: "metric-label", text: "连续可重试故障" }), el("span", { class: `metric-value ${inst.failures > 0 ? "bad" : ""}`, text: `${inst.failures} / ${state.policy.failureThreshold}` })),
         el("div", {}, el("span", { class: "metric-label", text: "最近结果" }), lastDetail),
         el("div", {}, el("span", { class: "metric-label", text: "冷却至" }), el("span", { class: "metric-value", text: cooldown })),
+        el("div", {}, el("span", { class: "metric-label", text: "主动探测（big-pickle）" }),
+          el("span", {
+            class: `metric-value ${activeMeta && (activeMeta.cls === "bad" || activeMeta.cls === "ok") ? activeMeta.cls : ""}`,
+            text: active ? `${activeProbeText(active)} · ${formatRelative(active.at)}` : "未探测",
+          })),
       ),
       el("div", { class: "instance-controls" },
         el("p", { class: "note", text: "只读实例：不提供重启或停用操作。" }),
-        el("div", { class: "button-row" }, checkBtn),
+        el("div", { class: "button-row" }, checkBtn, activeBtn),
       ),
     )
   }
@@ -568,9 +626,30 @@
     render()
   }
 
+  async function probeAllActive() {
+    const btn = $("active-probe-all-btn")
+    if (btn) btn.disabled = true
+    try {
+      const out = await api("api/active-probe", { method: "POST", body: {} })
+      if (out.state) state = out.state
+      render()
+      const results = out.results || []
+      const served = results.filter((r) => r.outcome === "served").length
+      const skipped = results.filter((r) => r.outcome === "skipped").length
+      const others = results.length - served - skipped
+      toast(`主动探测完成：可服务 ${served}${others ? `，其他 ${others}` : ""}${skipped ? `，跳过 ${skipped}` : ""}`)
+    } catch (err) {
+      toast(err.message, true)
+    } finally {
+      if (btn) btn.disabled = false
+    }
+  }
+
   function init() {
     $("refresh-btn").onclick = () => load()
     $("provider-config-save").onclick = () => saveProviderConfig()
+    const probeAll = $("active-probe-all-btn")
+    if (probeAll) probeAll.onclick = () => probeAllActive()
     load()
     setInterval(() => { if (!document.hidden) load() }, 30000)
   }

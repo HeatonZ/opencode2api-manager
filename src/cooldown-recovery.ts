@@ -8,6 +8,7 @@
  * - 探测必须在受影响模型本身上成功才允许解除；替身模型证明不了额度恢复。
  * - 401 是凭据问题，不是限流；429 是限流；HTML/空响应不算恢复。
  */
+import { classifyErrorBody } from "./policy"
 
 /** 固定探测间隔：120 秒（用户指定）。 */
 export const PROBE_INTERVAL_MS = 120_000
@@ -280,8 +281,16 @@ export function classifyProbe(status: number, contentType: string, bodyText: str
   hasContent: boolean
   reason: string
 } {
-  if (status === 429) return { outcome: "rate_limited", hasContent: false, reason: "http_429" }
   if (status === 401) return { outcome: "unauthorized", hasContent: false, reason: "http_401" }
+  if (status === 403 || status === 429) {
+    // 同样是 429：额度用完和普通限流都不解除冷却，但 reason 要能区分；
+    // 403/429 带 FreeTierError 等信号是客户端形状/指纹被拒，不是限流也不是凭据失效。
+    const detail = classifyErrorBody(bodyText)
+    if (detail === "quota") return { outcome: "rate_limited", hasContent: false, reason: "quota_exhausted" }
+    if (detail === "client_rejected") return { outcome: "failed", hasContent: false, reason: "client_rejected" }
+    if (status === 429) return { outcome: "rate_limited", hasContent: false, reason: "http_429" }
+    return { outcome: "failed", hasContent: false, reason: "http_403" }
+  }
   if (status !== 200) return { outcome: "failed", hasContent: false, reason: `http_${status}` }
   const text = (bodyText || "").trim()
   if (!text) return { outcome: "failed", hasContent: false, reason: "empty_body" }

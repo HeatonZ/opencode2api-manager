@@ -8,7 +8,7 @@ import { ManagerStore } from "./store"
 import { DemoProbe, HttpProbe, UnconnectedProbe, type Probe } from "./checker"
 import { DemoRemoteDriver, DisabledRemoteDriver } from "./driver"
 import { RecoveryClient } from "./recovery"
-import { getInstance, REGISTRY } from "./registry"
+import { getInstance, INSTANCE_IDS, REGISTRY } from "./registry"
 import {
   ProviderConfigError,
   ProviderConfigStore,
@@ -20,6 +20,12 @@ import type { RemoteDriver, RecoveryPolicyConfig } from "./policy"
 import { CooldownService, type CooldownServiceOptions } from "./cooldown-service"
 import { startCooldownLoop, type CooldownLoop } from "./cooldown-loop"
 import { PROBE_INTERVAL_MS } from "./cooldown-recovery"
+import {
+  ACTIVE_PROBE_MODEL,
+  ActiveProbeService,
+  summarizeActiveProbe,
+  type ActiveProbeServiceLike,
+} from "./active-probe"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const UI_DIR = path.join(HERE, "..", "ui")
@@ -47,6 +53,8 @@ export interface StartOptions {
   providerConfig?: ProviderConfigStore
   /** 配置保存后需要失效模型缓存的聚合器；默认是进程内共享的那个。 */
   aggregate?: AggregateProvider
+  /** 健康总览的主动探测服务；真实模式未显式提供时按聚合配置自动构造，演示模式禁用。 */
+  activeProbe?: ActiveProbeServiceLike
   /** 冷却恢复探测服务；真实模式未显式提供时自动按环境构造。演示模式强制关闭。 */
   cooldownService?: { runOnce(): Promise<unknown> }
   /** 显式关闭冷却恢复（真实模式默认开启）。 */
@@ -195,6 +203,18 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
     recovery = new RecoveryClient({ baseUrl: null, fetchImpl: opts.fetchImpl, now })
   }
   const manager = new Manager({ store, mode, probe, driver, recovery, now, policyConfig: opts.policyConfig })
+  // 主动探测只由用户手动触发：真实模式按聚合配置的 endpoint + key 构造，演示模式禁用。
+  const activeProbe: ActiveProbeServiceLike | null = demo
+    ? null
+    : (opts.activeProbe ?? new ActiveProbeService({
+      configs: () => providerConfig.entries(),
+      fetchImpl: opts.fetchImpl,
+      now,
+    }))
+  const managerState = async () => {
+    const base = await manager.stateWithRecovery()
+    return activeProbe ? { ...base, activeProbe: activeProbe.latest() } : base
+  }
 
   let boundPort = requestedPort
   let boundOrigin = `http://127.0.0.1:${requestedPort}`
@@ -350,7 +370,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           }
 
           if (method === "GET" && pathname === "/api/state") {
-            return apiJson(200, await manager.stateWithRecovery())
+            return apiJson(200, await managerState())
           }
           if (method === "GET" && pathname === "/api/provider-config") {
             // 只返回脱敏视图：id/providerId/endpoint/enabled/hasKey/keyHint（长 key 后 4 位，短 key 只给掩码）。
@@ -390,16 +410,53 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
           if (method === "GET" && pathname === "/api/recovery") {
             return apiJson(200, await manager.getRecoveryStatus())
           }
+          if (method === "GET" && pathname === "/api/active-probe") {
+            if (!activeProbe) return apiError(400, "demo_mode", "演示模式不执行主动探测")
+            return apiJson(200, { ok: true, ...activeProbe.latest() })
+          }
+          if (method === "POST" && pathname === "/api/active-probe") {
+            const body = await readJson(req)
+            if (!hasOnlyKeys(body, ["id"])) return apiError(400, "invalid_body", "只接受 id 字段")
+            if (!activeProbe) return apiError(400, "demo_mode", "演示模式不执行主动探测")
+            let ids: string[]
+            if (body.id === undefined) {
+              ids = [...INSTANCE_IDS]
+            } else {
+              if (typeof body.id !== "string" || !(INSTANCE_IDS as readonly string[]).includes(body.id)) {
+                return apiError(400, "invalid_instance", "未知实例 ID")
+              }
+              ids = [body.id]
+            }
+            const results = await activeProbe.probeMany(ids)
+            const counts = summarizeActiveProbe(results)
+            const parts = [
+              `可服务 ${counts.served}`,
+              counts.rate_limited ? `限流 ${counts.rate_limited}` : "",
+              counts.quota ? `额度用完 ${counts.quota}` : "",
+              counts.client_rejected ? `客户端被拒 ${counts.client_rejected}` : "",
+              counts.auth ? `凭据失效 ${counts.auth}` : "",
+              counts.failed + counts.timeout ? `失败 ${counts.failed + counts.timeout}` : "",
+              counts.skipped ? `跳过 ${counts.skipped}` : "",
+            ].filter(Boolean)
+            store.audit({
+              level: "info",
+              event: "active_probe",
+              instanceId: ids.length === 1 ? ids[0] : undefined,
+              message: `主动探测（${ACTIVE_PROBE_MODEL}）· ${ids.length} 个实例：${parts.join("，")}`,
+              details: { model: ACTIVE_PROBE_MODEL, ...counts },
+            })
+            return apiJson(200, { ok: true, model: ACTIVE_PROBE_MODEL, results, state: await managerState() })
+          }
           if (method === "POST" && pathname === "/api/check") {
             const body = await readJson(req)
             if (!hasOnlyKeys(body, ["id"])) return apiError(400, "invalid_body", "只接受 id 字段")
             if (body.id !== undefined) {
               if (typeof body.id !== "string") return apiError(400, "invalid_instance", "id 必须是字符串")
               const out = await manager.check(body.id)
-              return apiJson(200, { ok: true, result: out.result, state: await manager.stateWithRecovery() })
+              return apiJson(200, { ok: true, result: out.result, state: await managerState() })
             }
             const out = await manager.checkAll()
-            return apiJson(200, { ok: true, results: out.results, state: await manager.stateWithRecovery() })
+            return apiJson(200, { ok: true, results: out.results, state: await managerState() })
           }
           if (method === "POST" && pathname === "/api/restart") {
             const body = await readJson(req)
@@ -409,7 +466,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
             }
             if (body.reason !== undefined && typeof body.reason !== "string") return apiError(400, "invalid_body", "reason 必须是字符串")
             const out = await manager.manualRestart(body.id, { confirm: body.confirm, reason: body.reason as string | undefined })
-            return apiJson(200, { ok: true, result: out.result, state: await manager.stateWithRecovery() })
+            return apiJson(200, { ok: true, result: out.result, state: await managerState() })
           }
           if (method === "POST" && pathname === "/api/settings/global-auto") {
             const body = await readJson(req)
@@ -417,7 +474,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
               return apiError(400, "invalid_body", "只接受布尔 enabled 字段")
             }
             manager.setGlobalAuto(body.enabled)
-            return apiJson(200, { ok: true, state: await manager.stateWithRecovery() })
+            return apiJson(200, { ok: true, state: await managerState() })
           }
           if (method === "POST" && pathname === "/api/settings/instance-auto") {
             const body = await readJson(req)
@@ -425,7 +482,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
               return apiError(400, "invalid_body", "需要字符串 id 与布尔 enabled")
             }
             manager.setInstanceAuto(body.id, body.enabled)
-            return apiJson(200, { ok: true, state: await manager.stateWithRecovery() })
+            return apiJson(200, { ok: true, state: await managerState() })
           }
           if (method === "POST" && pathname === "/api/settings/instance-disabled") {
             const body = await readJson(req)
@@ -433,7 +490,7 @@ export async function startServer(opts: StartOptions = {}): Promise<RunningServe
               return apiError(400, "invalid_body", "需要字符串 id 与布尔 disabled")
             }
             manager.setInstanceDisabled(body.id, body.disabled)
-            return apiJson(200, { ok: true, state: await manager.stateWithRecovery() })
+            return apiJson(200, { ok: true, state: await managerState() })
           }
           return apiError(404, "not_found", "未知 API")
         }
